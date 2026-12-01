@@ -92,6 +92,9 @@ DETECTOR_HUMAN_PROMPT = """# USER CUSTOM INSTRUCTIONS (highest priority, must fo
 {business_facts}
 
 # POST TYPE FOR THIS RUN: {post_type}
+# MANDATORY TOPIC (if set): {topic_hint}
+# TARGET AUDIENCE: {audience}
+# TONE: {tone}
 
 Evaluate this post against the allowed sources, user rules, and business facts:
 
@@ -116,6 +119,10 @@ DETECTOR_PROMPT = ChatPromptTemplate.from_messages(
         ("system", DETECTOR_SYSTEM_PROMPT),
         ("human", DETECTOR_HUMAN_PROMPT),
     ]
+).partial(
+    topic_hint="None.",
+    audience="not provided",
+    tone="plain, direct",
 )
 
 
@@ -188,6 +195,9 @@ def evaluate_post(
     playbook_rules: str = "",
     business_facts: str = "",
     post_type: str = "technical_explainer",
+    topic_hint: Optional[str] = None,
+    audience: str = "not provided",
+    tone: str = "plain, direct",
 ) -> DetectionResult:
     """Evaluates post text through both deterministic code scanner and LLM judge.
     Final score = max(deterministic_score, llm_score).
@@ -238,6 +248,9 @@ def evaluate_post(
             "playbook_rules": playbook_rules or "None.",
             "business_facts": business_facts or "None.",
             "post_type": post_type,
+            "topic_hint": (topic_hint or "").strip() or "None.",
+            "audience": audience or "not provided",
+            "tone": tone or "plain, direct",
             "post_text": post_text,
             "sources_text": sources_text,
             "patterns_summary": _format_patterns_summary(),
