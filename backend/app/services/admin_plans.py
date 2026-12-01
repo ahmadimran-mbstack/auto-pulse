@@ -465,12 +465,6 @@ def update_admin_plan(
         reason=reason,
     )
 
-    if existing.is_system and not is_active:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "system_plan_locked", "message": "System plans cannot be archived or deleted."},
-        )
-
     will_be_purchasable = bool(
         is_active and is_public and not existing.is_system and monthly_cents is not None and monthly_cents > 0
     )
