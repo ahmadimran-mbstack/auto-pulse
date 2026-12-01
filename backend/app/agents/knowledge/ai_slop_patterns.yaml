@@ -28,6 +28,10 @@ weights:
   rhythm_equal_sentence_lengths: 7
   rhythm_repeated_sentence_opener: 7
   rhythm_uniform_paragraphs: 6
+  jargon_term: 5
+  excess_question: 8
+  long_paragraph: 6
+  reading_level: 8
 
 caps:
   banned_words_total: 36
@@ -106,10 +110,50 @@ banned_phrases:
   - "the truth?"
   # Retained from legacy checks.py to prevent regressions
   - "game changer"
+  - "game-changer"
   - "unlock the power"
   - "it's not just"
+  - "the real driver"
+  - "in today's fast-paced"
+  - "let's discuss in the comments"
+  - "let us discuss in the comments"
+  - "let us discuss"
+  - "let's discuss"
   - "landscape of"
   - "navigate the complexities"
+
+# Technical / corporate jargon terms (5 points each unless whitelisted by user)
+jargon_terms:
+  - "orchestration layer"
+  - "token throughput"
+  - "deterministic orchestration"
+  - "frontier models"
+  - "technical debt"
+  - "gpu clusters"
+  - "autonomous ai agents"
+  - "architectural shift"
+  - "retrieval pipelines"
+  - "agent framework"
+  - "agent workflows"
+  - "cloud infrastructure"
+  - "compute demand"
+  - "hardware stack"
+  - "market cap"
+  - "at scale"
+  - "paradigm shift"
+  - "value proposition"
+  - "low-hanging fruit"
+  - "move the needle"
+  - "thought leadership"
+  - "best-in-class"
+  - "end-to-end"
+  - "bleeding edge"
+  - "mission-critical"
+  - "actionable insights"
+  - "pain points"
+  - "double down"
+  - "circle back"
+  - "synergy"
 
 # Punctuation & formatting slop triggers
 punctuation_rules:

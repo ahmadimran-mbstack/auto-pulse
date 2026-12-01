@@ -52,6 +52,34 @@ def get_banned_words() -> List[str]:
     return list(b_words)
 
 
+def get_jargon_terms() -> List[str]:
+    cfg = load_patterns_config()
+    return list(cfg.get("jargon_terms", []))
+
+
+def _count_syllables(word: str) -> int:
+    """Heuristic English syllable counter for Flesch-Kincaid reading grade."""
+    w = re.sub(r"[^a-z]", "", word.lower())
+    if not w:
+        return 0
+    if len(w) <= 3:
+        return 1
+    w = re.sub(r"(?:[^laeiouy]es|ed|[^laeiouy]e)$", "", w)
+    w = re.sub(r"^y", "", w)
+    groups = re.findall(r"[aeiouy]{1,2}", w)
+    return max(1, len(groups))
+
+
+def compute_reading_grade(text: str) -> float:
+    """Compute approximate Flesch-Kincaid Grade Level for plain-language checks."""
+    words = re.findall(r"\b[A-Za-z0-9']+\b", text or "")
+    sents = _split_into_sentences(text or "")
+    if not words or not sents:
+        return 0.0
+    total_syllables = sum(_count_syllables(w) for w in words)
+    return 0.39 * (len(words) / len(sents)) + 11.8 * (total_syllables / len(words)) - 15.59
+
+
 def _split_into_paragraphs(text: str) -> List[Tuple[int, int, str]]:
     paragraphs = []
     # Find spans of non-empty paragraphs
@@ -731,6 +759,77 @@ def scan(
                     )
                 )
 
+    # 5b. PLAIN LANGUAGE & READABILITY CHECKS (Jargon, Question Cap, Paragraph Length, Reading Grade)
+    jargon_terms = config.get("jargon_terms", [])
+    jargon_weight = weights.get("jargon_term", 5)
+    for jt in jargon_terms:
+        clean_jt = str(jt).strip()
+        if not clean_jt or clean_jt.lower() in whitelist_set:
+            continue
+        escaped_jt = re.escape(clean_jt)
+        pat = rf"(?i)(?:^|(?<=[\s\(\[\"']))({escaped_jt})(?=$|[\s\.,!\?\)\]\"'])"
+        for m in re.finditer(pat, text):
+            slug = re.sub(r"[^a-zA-Z0-9]+", "_", clean_jt).strip("_").upper()[:30]
+            raw_findings.append(
+                Finding(
+                    rule_id=f"JARGON_TERM_{slug}",
+                    category="banned_word",
+                    message=f"Technical/corporate jargon: '{m.group(1)}'",
+                    start=m.start(1),
+                    end=m.end(1),
+                    quote=m.group(1),
+                    points=jargon_weight,
+                )
+            )
+
+    q_matches = list(re.finditer(r"\?", text))
+    if len(q_matches) > 1:
+        q_weight = weights.get("excess_question", 8)
+        raw_findings.append(
+            Finding(
+                rule_id="PUNCT_EXCESS_QUESTIONS",
+                category="punctuation",
+                message=f"Too many question marks ({len(q_matches)} found, maximum 1 allowed)",
+                start=q_matches[1].start(),
+                end=q_matches[-1].end(),
+                quote=text[q_matches[1].start() : q_matches[-1].end()],
+                points=q_weight,
+            )
+        )
+
+    long_p_weight = weights.get("long_paragraph", 6)
+    for p_start, p_end, p_text in paragraphs:
+        p_sents = _split_into_sentences(p_text)
+        if len(p_sents) >= 3:
+            raw_findings.append(
+                Finding(
+                    rule_id="STRUCT_LONG_PARAGRAPH",
+                    category="structure",
+                    message=f"Paragraph has {len(p_sents)} sentences (must be under 3 sentences)",
+                    start=p_start,
+                    end=p_end,
+                    quote=p_text,
+                    points=long_p_weight,
+                )
+            )
+
+    word_tokens = re.findall(r"\b[A-Za-z0-9']+\b", text)
+    if len(word_tokens) >= 30:
+        fk_grade = compute_reading_grade(text)
+        if fk_grade > 9.0:
+            rl_weight = weights.get("reading_level", 8)
+            raw_findings.append(
+                Finding(
+                    rule_id="STYLE_READING_LEVEL",
+                    category="rhythm",
+                    message=f"Reading level too high (grade {fk_grade:.1f}, target <= 8-9)",
+                    start=0,
+                    end=min(len(text), 40),
+                    quote=text[: min(len(text), 40)],
+                    points=rl_weight,
+                )
+            )
+
     # 6. VERIFY EXACT QUOTES
     verified_raw: List[Finding] = []
     for f in raw_findings:
@@ -759,6 +858,7 @@ def scan(
         "RHYTHM_EQUAL_SENTENCE_LENGTHS",
         "RHYTHM_UNIFORM_PARAGRAPHS",
         "STRUCT_HOOK_3_BULLETS_QUESTION_TEMPLATE",
+        "STYLE_READING_LEVEL",
     }
 
     local_findings = [f for f in verified_raw if f.rule_id not in GLOBAL_EXEMPT_RULES]
@@ -847,3 +947,37 @@ def scan(
         category_scores=final_cat_scores,
         findings=all_final_findings,
     )
+
+
+def check_plain_code_gates(
+    text: str,
+    whitelist_words: Optional[List[str]] = None,
+    extra_banned_phrases: Optional[List[str]] = None,
+    allow_emojis: bool = False,
+) -> List[str]:
+    """Run zero-LLM code checks before the LLM detector.
+    Returns exact failure reasons for any hit that must go back to the drafter.
+    """
+    res = scan(
+        text,
+        whitelist_words=whitelist_words,
+        extra_banned_phrases=extra_banned_phrases,
+        allow_emojis=allow_emojis,
+    )
+    failures: List[str] = []
+    blocking_prefixes = (
+        "BANNED_PHRASE_",
+        "EXTRA_BANNED_",
+        "STRUCT_NOT_JUST_X_ITS_Y",
+        "JARGON_TERM_",
+    )
+    blocking_exact = {
+        "PUNCT_EM_DASH",
+        "PUNCT_EXCESS_QUESTIONS",
+        "STRUCT_LONG_PARAGRAPH",
+        "STYLE_READING_LEVEL",
+    }
+    for f in res.findings:
+        if f.rule_id in blocking_exact or f.rule_id.startswith(blocking_prefixes):
+            failures.append(f"[{f.rule_id}] {f.message}")
+    return list(dict.fromkeys(failures))
