@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Bell, AlertTriangle, AlertCircle, Clock } from "lucide-react";
+import { Bell, AlertTriangle, AlertCircle, Clock, CheckCircle2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { DashboardData } from "@/types/dashboard";
 
@@ -11,6 +12,8 @@ interface AlertsCardProps {
 }
 
 export function AlertsCard({ data }: AlertsCardProps) {
+  const [showAll, setShowAll] = React.useState(false);
+
   // Derive active alerts based on LinkedIn connection and post states
   const linkedin = data?.connections?.find((c) => c.provider === "linkedin");
   const alerts: {
@@ -76,47 +79,96 @@ export function AlertsCard({ data }: AlertsCardProps) {
     });
   }
 
+  const visibleAlerts = showAll ? alerts : alerts.slice(0, 3);
+  const hasMore = alerts.length > 3;
+
   return (
-    <div data-slot="card" className="w-full min-w-0 overflow-hidden rounded-lg border border-card-border bg-card p-4">
+    <div
+      role="region"
+      aria-label="Alerts"
+      data-slot="card"
+      className="w-full min-w-0 h-full overflow-hidden rounded-xl border border-card-border bg-card p-4 flex flex-col justify-between gap-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-sm"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-muted-foreground">Alerts</span>
+          <Badge
+            variant={alerts.length > 0 ? "secondary" : "outline"}
+            className="h-5 px-1.5 text-[11px] font-medium tabular-nums"
+          >
+            {alerts.length}
+          </Badge>
+        </div>
+        <div
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-lg border",
+            alerts.length > 0
+              ? "bg-status-warning-bg text-status-warning-fg border-status-warning-border"
+              : "bg-status-success-bg text-status-success-fg border-status-success-border"
+          )}
+        >
+          <Bell className="size-4" strokeWidth={1.75} aria-hidden="true" />
+        </div>
+      </div>
+
       {alerts.length === 0 ? (
-        // Empty state: centered in card with 32px bordered square bell icon
-        <div className="py-5 px-4 flex flex-col items-center justify-center text-center">
-          <div className="flex size-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground mb-3">
-            <Bell className="size-4" />
+        <div className="flex items-center gap-2.5 py-2">
+          <CheckCircle2
+            className="size-4 shrink-0 text-status-success-fg"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-foreground">
+              You&apos;re all caught up
+            </p>
+            <p className="text-xs text-muted-foreground">
+              No connection or post issues right now.
+            </p>
           </div>
-          <p className="text-sm text-muted-foreground max-w-sm leading-relaxed">
-            No alerts. We will show problems with your posts or LinkedIn connection here.
-          </p>
         </div>
       ) : (
-        // List of alert rows
-        <div className="space-y-1">
-          {alerts.map((alert, idx) => {
+        <div className="space-y-1.5">
+          {visibleAlerts.map((alert, idx) => {
             const Icon = alert.icon;
             const isZebra = idx % 2 === 1;
             return (
               <div
                 key={alert.id}
                 className={cn(
-                  "flex h-8 items-center justify-between rounded-lg px-2 text-sm transition-colors",
+                  "flex min-h-8 items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs transition-colors",
                   isZebra ? "bg-stripe" : "bg-card"
                 )}
               >
-                <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                  <Icon className={cn("size-4 shrink-0", alert.iconColor)} strokeWidth={1.5} />
-                  <span className="text-sm font-normal text-foreground truncate">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Icon
+                    className={cn("size-3.5 shrink-0", alert.iconColor)}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-normal text-foreground leading-snug">
                     {alert.message}
                   </span>
                 </div>
                 <Link
                   href={alert.href}
-                  className="text-sm font-medium text-foreground underline hover:text-muted-foreground shrink-0"
+                  className="text-xs font-medium text-primary hover:underline shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
                 >
                   {alert.action}
                 </Link>
               </div>
             );
           })}
+
+          {hasMore && (
+            <button
+              type="button"
+              onClick={() => setShowAll((prev) => !prev)}
+              className="text-xs font-medium text-primary hover:underline pt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+            >
+              {showAll ? "Show less" : `View all (${alerts.length})`}
+            </button>
+          )}
         </div>
       )}
     </div>

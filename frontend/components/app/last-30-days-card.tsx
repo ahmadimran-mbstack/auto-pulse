@@ -75,10 +75,11 @@ export function Last30DaysCard({ stats, connections }: Last30DaysCardProps) {
     <div
       data-slot="card"
       className={cn(
-        "relative w-full min-w-0 rounded-lg border border-card-border bg-card overflow-hidden",
+        "relative w-full min-w-0 h-full flex flex-col justify-between rounded-xl border border-card-border bg-card overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-sm",
         rows.length <= 3 && "pb-3"
       )}
     >
+      <div>
       {/* Header row: 56px high */}
       <div className="flex h-14 items-center justify-between px-4 border-b border-border">
         <h3 className="font-sans text-base font-semibold tracking-tight text-foreground">
@@ -129,6 +130,7 @@ export function Last30DaysCard({ stats, connections }: Last30DaysCardProps) {
             </div>
           );
         })}
+      </div>
       </div>
 
       {/* Expandable additional rows with smooth ease-in-out animation */}
