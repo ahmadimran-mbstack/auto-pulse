@@ -5,13 +5,25 @@ import { useSearchParams } from "next/navigation";
 import {
   useDashboardQuery,
   usePostsQuery,
+  useProfileQuery,
 } from "@/lib/queries";
 import { OverviewSkeleton } from "@/components/app/OverviewSkeleton";
-import { OverviewToolsRow, type DateFilterRange, type ViewMode } from "@/components/app/overview-tools-row";
+import {
+  OverviewToolsRow,
+  type DateFilterRange,
+  type ViewMode,
+} from "@/components/app/overview-tools-row";
 import { Last30DaysCard } from "@/components/app/last-30-days-card";
 import { AlertsCard } from "@/components/app/alerts-card";
 import { TodayCard } from "@/components/app/today-card";
 import { OverviewPostsSection } from "@/components/app/overview-posts-section";
+import { computeBusinessCompleteness } from "@/components/app/overview/business-completeness";
+import { BusinessStickyNote } from "@/components/app/overview/BusinessStickyNote";
+import { BusinessScoreCard } from "@/components/app/overview/BusinessScoreCard";
+import {
+  ImageAccuracyCard,
+  SHOW_IMAGE_ACCURACY,
+} from "@/components/app/overview/ImageAccuracyCard";
 import { Button } from "@/components/ui/button";
 import { mapTabToStatusFilter, type PostsTabFilter } from "@/lib/posts";
 import { Globe } from "lucide-react";
@@ -19,6 +31,7 @@ import { ErrorState } from "@/components/app/ErrorState";
 import { toast } from "sonner";
 import { patchProfile } from "@/lib/api";
 import { SlackDisconnectedBanner } from "@/components/app/SlackDisconnectedBanner";
+import { cn } from "@/lib/utils";
 
 interface AppDashboardClientProps {
   user: {
@@ -43,7 +56,15 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
     refetch: refetchDash,
   } = useDashboardQuery(user.id);
 
-  // 2. TanStack Query: Fetch posts with status filter
+  // 2. TanStack Query: Fetch full profile for business info completeness
+  const {
+    data: profileData,
+    isLoading: isProfileLoading,
+    isError: isProfileError,
+    refetch: refetchProfile,
+  } = useProfileQuery(user.id);
+
+  // 3. TanStack Query: Fetch posts with status filter
   const [limit, setLimit] = React.useState(20);
   const {
     data: postsData,
@@ -62,14 +83,17 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
   const [dateRange, setDateRange] = React.useState<DateFilterRange>("all");
 
   // Device timezone detection for schedule alignment
-  const [deviceTz, setDeviceTz] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    try {
-      setDeviceTz(Intl.DateTimeFormat().resolvedOptions().timeZone || null);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const deviceTz = React.useSyncExternalStore(
+    () => () => {},
+    (): string | null => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+      } catch {
+        return null;
+      }
+    },
+    (): string | null => null
+  );
 
   const profileTz = dashboardData?.profile?.timezone;
   const isTzMismatch = Boolean(deviceTz && profileTz && deviceTz !== profileTz);
@@ -141,12 +165,13 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
     );
   }
 
+  const completeness = computeBusinessCompleteness(profileData, dashboardData.profile);
+
   // Filter posts on client by search query and date range
   const rawPosts = postsData?.items || dashboardData.recent_posts || [];
   const now = new Date();
 
   const filteredPosts = rawPosts.filter((post) => {
-    // Search text filter
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const matchTitle = post.topic_title?.toLowerCase().includes(q);
@@ -156,7 +181,6 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
       }
     }
 
-    // Date range filter
     if (dateRange !== "all") {
       const postDate = new Date(post.created_at || post.run_date);
       if (!isNaN(postDate.getTime())) {
@@ -173,14 +197,13 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
     return true;
   });
 
-
   return (
-    <div className="w-full max-w-full min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 space-y-6 lg:space-y-8">
+    <div className="w-full max-w-full min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 space-y-5">
       <SlackDisconnectedBanner userId={user.id} />
 
       {/* Timezone alignment notice: alerts user when device timezone differs from profile schedule timezone */}
       {isTzMismatch && !dismissTzNotice && (
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-lg border border-primary/30 bg-primary/5 text-xs text-foreground shadow-xs">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-primary/30 bg-primary/5 text-xs text-foreground shadow-xs">
           <div className="flex items-center gap-2.5">
             <Globe className="size-4 text-primary shrink-0" />
             <p className="leading-relaxed">
@@ -213,64 +236,104 @@ export function AppDashboardClient({ user }: AppDashboardClientProps) {
         </div>
       )}
 
-      {/* 1. Tools Row: 36px high, 8px gaps */}
-      <OverviewToolsRow
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        dateRange={dateRange}
-        onDateRangeChange={setDateRange}
-        viewMode={viewMode}
-        onViewModeChange={handleViewModeChange}
-        connections={dashboardData.connections}
-      />
+      {/* 0. Sticky Note (shown only when business info is incomplete) */}
+      {!isProfileLoading && <BusinessStickyNote completeness={completeness} />}
 
-      {/* 2. Responsive Grid: 5fr 7fr on desktop (xl), stacked on mobile/tablet */}
-      <div className="flex flex-col xl:grid xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] xl:grid-rows-[auto_auto_1fr] xl:items-start gap-5 w-full min-w-0 max-w-full">
-        {/* Section: Alerts (Mobile order 1, Desktop left column row 2) */}
-        <section className="order-1 xl:order-none xl:col-start-1 xl:row-start-2 space-y-3 min-w-0 w-full overflow-hidden">
-          <h2 className="font-sans text-base font-normal tracking-tight text-foreground">
-            Alerts
-          </h2>
-          <AlertsCard data={dashboardData} />
-        </section>
-
-        {/* Section: Today (Mobile order 2, Desktop left column row 3) */}
-        <section className="order-2 xl:order-none xl:col-start-1 xl:row-start-3 space-y-3 min-w-0 w-full overflow-hidden">
-          <h2 className="font-sans text-base font-normal tracking-tight text-foreground">
-            Today
-          </h2>
-          <TodayCard
-            today={dashboardData.today}
-            schedule={dashboardData.schedule}
-            timezone={dashboardData.profile?.timezone}
+      {/* 1. Row of 3 summary cards: Business info score | Image accuracy | Alerts */}
+      <div
+        className={cn(
+          "grid grid-cols-1 gap-4 w-full min-w-0 items-stretch",
+          SHOW_IMAGE_ACCURACY
+            ? "md:grid-cols-2 lg:grid-cols-3"
+            : "md:grid-cols-2"
+        )}
+      >
+        <div className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-300">
+          <BusinessScoreCard
+            completeness={completeness}
+            isLoading={isProfileLoading}
+            isError={isProfileError}
+            onRetry={() => {
+              refetchProfile();
+            }}
           />
-        </section>
+        </div>
 
-        {/* Section: Last 30 days (Mobile order 4, Desktop left column row 1) */}
-        <section className="order-4 xl:order-none xl:col-start-1 xl:row-start-1 space-y-3 min-w-0 w-full overflow-hidden">
-          <h2 className="font-sans text-base font-normal tracking-tight text-foreground">
+        {SHOW_IMAGE_ACCURACY && (
+          <div
+            style={{ animationDelay: "70ms" }}
+            className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-300 motion-safe:fill-mode-both"
+          >
+            <ImageAccuracyCard />
+          </div>
+        )}
+
+        <div
+          style={{ animationDelay: SHOW_IMAGE_ACCURACY ? "140ms" : "70ms" }}
+          className={cn(
+            "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-300 motion-safe:fill-mode-both",
+            SHOW_IMAGE_ACCURACY && "md:col-span-2 lg:col-span-1"
+          )}
+        >
+          <AlertsCard data={dashboardData} />
+        </div>
+      </div>
+
+      {/* 2. Row: Analytics + Today (side by side, 50/50 on large screens) */}
+      <div
+        style={{ animationDelay: "180ms" }}
+        className="grid grid-cols-1 lg:grid-cols-2 gap-4 w-full min-w-0 items-stretch motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-300 motion-safe:fill-mode-both"
+      >
+        <section className="flex flex-col space-y-2.5 min-w-0 w-full">
+          <h2 className="font-sans text-base font-semibold tracking-tight text-foreground">
             Analytics
           </h2>
-          <Last30DaysCard
-            stats={dashboardData.stats}
-            connections={dashboardData.connections}
-          />
+          <div className="flex-1 min-h-0">
+            <Last30DaysCard
+              stats={dashboardData.stats}
+              connections={dashboardData.connections}
+            />
+          </div>
         </section>
 
-        {/* Section: Posts (Mobile order 3, Desktop right column spanning rows 1-3) */}
-        <section className="order-3 xl:order-none xl:col-start-2 xl:row-start-1 xl:row-span-3 space-y-3 min-w-0 w-full overflow-hidden">
-          <h2 className="font-sans text-base font-normal tracking-tight text-foreground">
-            Posts / Drafts
+        <section className="flex flex-col space-y-2.5 min-w-0 w-full">
+          <h2 className="font-sans text-base font-semibold tracking-tight text-foreground">
+            Today
           </h2>
-          <OverviewPostsSection
-            posts={filteredPosts}
-            viewMode={viewMode}
-            brandPrimaryHex={dashboardData.profile?.brand_primary_hex}
-            hasNextPage={!!postsData?.next_cursor}
-            isFetchingNextPage={isFetchingPosts}
-            onLoadMore={() => setLimit((prev) => prev + 20)}
-          />
+          <div className="flex-1 min-h-0">
+            <TodayCard
+              today={dashboardData.today}
+              schedule={dashboardData.schedule}
+              timezone={dashboardData.profile?.timezone}
+            />
+          </div>
         </section>
+      </div>
+
+      {/* 3. Posts / Drafts (full width below, with segmented tabs + tools row) */}
+      <div
+        style={{ animationDelay: "240ms" }}
+        className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-300 motion-safe:fill-mode-both"
+      >
+        <OverviewPostsSection
+          posts={filteredPosts}
+          viewMode={viewMode}
+          brandPrimaryHex={dashboardData.profile?.brand_primary_hex}
+          hasNextPage={!!postsData?.next_cursor}
+          isFetchingNextPage={isFetchingPosts}
+          onLoadMore={() => setLimit((prev) => prev + 20)}
+          toolsSlot={
+            <OverviewToolsRow
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              dateRange={dateRange}
+              onDateRangeChange={setDateRange}
+              viewMode={viewMode}
+              onViewModeChange={handleViewModeChange}
+              connections={dashboardData.connections}
+            />
+          }
+        />
       </div>
     </div>
   );

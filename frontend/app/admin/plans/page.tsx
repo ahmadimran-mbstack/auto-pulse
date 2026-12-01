@@ -592,29 +592,27 @@ export default function AdminPlansPage() {
                             <TooltipContent>Edit plan</TooltipContent>
                           </Tooltip>
 
-                          {!p.is_system && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  size="icon"
-                                  variant="ghost"
-                                  className="size-8"
-                                  aria-label={archived ? `Restore ${p.name}` : `Archive ${p.name}`}
-                                  onClick={() => {
-                                    setArchiveTarget(p);
-                                    setArchiveReason("");
-                                  }}
-                                >
-                                  {archived ? (
-                                    <RotateCcw className="size-4" />
-                                  ) : (
-                                    <Archive className="size-4" />
-                                  )}
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>{archived ? "Restore plan" : "Archive plan"}</TooltipContent>
-                            </Tooltip>
-                          )}
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-8"
+                                aria-label={archived ? `Restore ${p.name}` : `Archive ${p.name}`}
+                                onClick={() => {
+                                  setArchiveTarget(p);
+                                  setArchiveReason("");
+                                }}
+                              >
+                                {archived ? (
+                                  <RotateCcw className="size-4" />
+                                ) : (
+                                  <Archive className="size-4" />
+                                )}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>{archived ? "Restore plan" : "Archive plan"}</TooltipContent>
+                          </Tooltip>
 
                           {canHardDelete && (
                             <Tooltip>

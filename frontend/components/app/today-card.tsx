@@ -103,7 +103,7 @@ export function TodayCard({ today, schedule, timezone }: TodayCardProps) {
     return (
       <div
         data-slot="card"
-        className="w-full min-w-0 overflow-hidden rounded-lg border border-card-border bg-card p-6 flex flex-col items-center justify-center text-center"
+        className="w-full min-w-0 h-full overflow-hidden rounded-xl border border-card-border bg-card p-6 flex flex-col items-center justify-center text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-sm"
       >
         <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground mb-3">
           <CalendarClock className="size-5 stroke-[1.75]" />
@@ -124,7 +124,7 @@ export function TodayCard({ today, schedule, timezone }: TodayCardProps) {
   return (
     <div
       data-slot="card"
-      className="w-full min-w-0 overflow-hidden rounded-lg border border-card-border bg-card p-4 space-y-4"
+      className="w-full min-w-0 h-full overflow-hidden rounded-xl border border-card-border bg-card p-4 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-sm"
     >
       {!today ? (
         <div className="space-y-4">
