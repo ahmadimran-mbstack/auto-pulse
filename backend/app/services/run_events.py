@@ -246,7 +246,9 @@ class RunEventEmitter:
             payload={"round": round_num},
         )
 
-    def emit_run_completed(self, final_post: Dict[str, Any], ai_score: int, rounds_used: int) -> None:
+    def emit_run_completed(self, final_post: Dict[str, Any], ai_score: Optional[int], rounds_used: int) -> None:
+        if ai_score is None:
+            logger.warning(f"run_completed emitted with ai_score=None (no check ran) for run_id={self.run_id}")
         self.emit(
             "run_completed",
             f"Finished after {rounds_used} round{'s' if rounds_used != 1 else ''}.",

@@ -156,6 +156,10 @@ class PipelineState(TypedDict, total=False):
     detection_result: Optional[Dict[str, Any]]
     findings: List[Any]
     check_failures: List[str]
+    code_check_failed: bool
+    code_issue_codes: List[str]
+    hard_check_fallback: bool
+    failed_hard_checks: List[str]
     rounds_history: List[Dict[str, Any]]
     is_loop_terminal: bool
     exit_reason: Optional[str]
@@ -350,12 +354,12 @@ def build_graph(
             "business_facts": uctx.get("business_facts_text") or "None.",
             "post_type": state.get("post_type") or "technical_explainer",
             "recent_topics": ", ".join((uctx.get("recent_topics") or [])[:10]) or "None.",
-            "role_title": profile.get("role_title") or "Professional",
-            "industry": profile.get("industry") or "General Business",
-            "niche_description": profile.get("niche_description") or "",
-            "audience": profile.get("audience") or "Industry Peers",
-            "goals": profile.get("goals") or "Build thought leadership and share practical insights",
-            "tone": profile.get("tone") or "direct",
+            "role_title": profile.get("role_title") or "not provided",
+            "industry": profile.get("industry") or "not provided",
+            "niche_description": profile.get("niche_description") or "not provided",
+            "audience": profile.get("audience") or "not provided",
+            "goals": profile.get("goals") or "not provided",
+            "tone": profile.get("tone") or "plain, direct",
             "topics_include": ", ".join(profile.get("topics_include") or []),
             "topics_avoid": ", ".join(profile.get("topics_avoid") or []),
         }
@@ -415,19 +419,9 @@ def build_graph(
         is_manual = state.get("is_manual", False)
         adapter = search_tool or get_search_adapter(settings.SEARCH_PROVIDER)
 
-        # Validate topic_hint if present
+        # User-typed topic_hint is never rejected or rewritten by check_candidate_title
         topic_hint = (state.get("topic_hint") or "").strip()
         if topic_hint:
-            hint_err = check_candidate_title(topic_hint)
-            if hint_err:
-                seconds["search"] = round(time.perf_counter() - start_t, 3)
-                return {
-                    "error_code": "invalid_topic_hint",
-                    "error_detail": f"Provided topic hint is invalid: {hint_err}",
-                    "counters": counters,
-                    "seconds_per_node": seconds,
-                }
-            # Widen lookback for explicit topic hints so evergreen/specific topics find relevant sources
             lookback_days = max(lookback_days, 30)
             if topic_hint not in queries:
                 queries.insert(0, topic_hint)
@@ -453,21 +447,9 @@ def build_graph(
                     set_cached_search(user_id=user_id, query=q, candidates=results)
                     all_candidates.extend(results)
         except SearchError as err:
-            seconds["search"] = round(time.perf_counter() - start_t, 3)
-            return {
-                "error_code": "search_failed",
-                "error_detail": str(err),
-                "counters": counters,
-                "seconds_per_node": seconds,
-            }
+            logger.warning(f"Search failed for user {user_id}; falling back to saved user details mode: {err}")
         except Exception as err:
-            seconds["search"] = round(time.perf_counter() - start_t, 3)
-            return {
-                "error_code": "search_failed",
-                "error_detail": str(err),
-                "counters": counters,
-                "seconds_per_node": seconds,
-            }
+            logger.warning(f"Search error for user {user_id}; falling back to saved user details mode: {err}")
 
         # Deduplicate by URL
         seen_urls = set()
@@ -533,15 +515,6 @@ def build_graph(
         top_candidates = filtered_candidates[:12]
         seconds["search"] = round(time.perf_counter() - start_t, 3)
 
-        if not top_candidates:
-            return {
-                "error_code": "no_quality_topic",
-                "error_detail": "No candidate search results met quality, domain, title, and length requirements",
-                "candidate_evaluations": candidate_evaluations,
-                "counters": counters,
-                "seconds_per_node": seconds,
-            }
-
         return {
             "candidates": top_candidates,
             "candidate_evaluations": candidate_evaluations,
@@ -557,13 +530,114 @@ def build_graph(
         seconds = dict(state.get("seconds_per_node", {}))
 
         candidates = state.get("candidates", [])
-        if not candidates:
-            return {"error_code": "no_candidates"}
-
         profile = state.get("profile", {})
         history = state.get("history", [])
         topic_hint = (state.get("topic_hint") or "").strip()
         uctx = state.get("user_context") or {}
+
+        # Topic lock: when the user typed a topic, skip the topic finder and lock the topic
+        if topic_hint:
+            chosen_candidate = candidates[0] if candidates else {"title": topic_hint, "url": "", "text": ""}
+            topic_0 = {
+                "topic_title": topic_hint,
+                "topic_label": topic_hint,
+                "angle": f"Practical, plain-language perspective on {topic_hint}",
+                "key_facts": [],
+                "hook_type": "observation",
+                "post_format": "observer take",
+                "why_now": "Requested by creator",
+                "chosen": chosen_candidate,
+                "sources": [chosen_candidate] if candidates else [],
+            }
+            seconds["finder"] = round(time.perf_counter() - start_t, 3)
+            return {
+                "finder_output": {
+                    "topic_title": topic_hint,
+                    "topic_label": topic_hint,
+                    "angle": topic_0["angle"],
+                    "key_facts": [],
+                    "hook_type": "observation",
+                    "post_format": "observer take",
+                    "why_now": "Requested by creator",
+                    "sources": topic_0["sources"],
+                },
+                "chosen": chosen_candidate,
+                "topic_title": topic_hint,
+                "topic_label": topic_hint,
+                "key_facts": [],
+                "angle": topic_0["angle"],
+                "hook_type": "observation",
+                "post_format": "observer take",
+                "why_now": "Requested by creator",
+                "topic_candidates": [topic_0],
+                "current_topic_index": 0,
+                "max_topics": 1,
+                "counters": counters,
+                "seconds_per_node": seconds,
+            }
+
+        if not candidates:
+            # NO SEARCH RESULTS MODE: build topic strictly from saved user details, never trending news
+            recent_lower = {(p.get("topic_label") or p.get("topic_title") or "").strip().lower() for p in history[:10]}
+            chosen_topic_str = ""
+            for t in (profile.get("topics_include") or []):
+                if t and t.strip() and t.strip().lower() not in recent_lower:
+                    chosen_topic_str = t.strip()
+                    break
+            if not chosen_topic_str:
+                biz_lines = [
+                    ln.strip()
+                    for ln in (uctx.get("business_facts_text") or "").splitlines()
+                    if ln.strip() and not ln.strip().lower().startswith("spell exactly:")
+                ]
+                if biz_lines:
+                    chosen_topic_str = biz_lines[0][:120]
+            if not chosen_topic_str:
+                niche = (profile.get("niche_description") or "").strip()
+                if niche and niche.lower() != "not provided":
+                    chosen_topic_str = niche[:120]
+            if not chosen_topic_str:
+                chosen_topic_str = "Practical lesson from daily work"
+
+            from app.agents.finder import clean_topic_label
+            topic_label_clean = clean_topic_label(chosen_topic_str) or chosen_topic_str[:60]
+            topic_0 = {
+                "topic_title": chosen_topic_str,
+                "topic_label": topic_label_clean,
+                "angle": f"Practical, plain-language lesson from {topic_label_clean}",
+                "key_facts": [],
+                "hook_type": "observation",
+                "post_format": "observer take",
+                "why_now": "Grounded in saved user details (no search results)",
+                "chosen": {"title": chosen_topic_str, "url": "", "text": ""},
+                "sources": [],
+            }
+            seconds["finder"] = round(time.perf_counter() - start_t, 3)
+            return {
+                "finder_output": {
+                    "topic_title": chosen_topic_str,
+                    "topic_label": topic_label_clean,
+                    "angle": topic_0["angle"],
+                    "key_facts": [],
+                    "hook_type": "observation",
+                    "post_format": "observer take",
+                    "why_now": topic_0["why_now"],
+                    "sources": [],
+                },
+                "chosen": topic_0["chosen"],
+                "topic_title": chosen_topic_str,
+                "topic_label": topic_label_clean,
+                "key_facts": [],
+                "angle": topic_0["angle"],
+                "hook_type": "observation",
+                "post_format": "observer take",
+                "why_now": topic_0["why_now"],
+                "topic_candidates": [topic_0],
+                "current_topic_index": 0,
+                "max_topics": 1,
+                "counters": counters,
+                "seconds_per_node": seconds,
+            }
 
         counters["llm_calls"] = counters.get("llm_calls", 0) + 1
         finder_output, warnings = run_finder_agent(
@@ -839,6 +913,10 @@ def build_graph(
                 business_facts=uctx.get("business_facts_text") or "",
                 post_type=state.get("post_type") or "technical_explainer",
                 policy=state.get("policy"),
+                topic_hint=state.get("topic_hint"),
+                voice_traits=uctx.get("voice_traits") or [],
+                vocabulary_preferred=uctx.get("vocabulary_preferred") or [],
+                vocabulary_avoid=uctx.get("vocabulary_avoid") or [],
             )
         except Exception as exc:
             seconds["gtm_brief"] = round(time.perf_counter() - start_t, 3)
@@ -931,6 +1009,7 @@ def build_graph(
                     business_facts=business_facts_str,
                     previous_posts_voice=previous_posts_voice_str,
                     post_type=post_type,
+                    topic_hint=state.get("topic_hint"),
                 )
             else:
                 # Mode 2: Targeted Span Rewrite with previous issues and judge critique
@@ -962,6 +1041,7 @@ def build_graph(
                     business_facts=business_facts_str,
                     previous_posts_voice=previous_posts_voice_str,
                     post_type=post_type,
+                    topic_hint=state.get("topic_hint"),
                 )
         except Exception as exc:
             seconds[f"drafter_r{current_round}"] = round(time.perf_counter() - start_t, 3)
@@ -993,7 +1073,7 @@ def build_graph(
             out["best_draft"] = draft_dict
         return out
 
-    # Node 6: AI-SLOP DETECTOR AGENT (Deterministic scanner + structured LLM judge)
+    # Node 6: CODE CHECKS FIRST (0 LLM) -> AI-SLOP DETECTOR AGENT
     def detector_node(state: PipelineState) -> Dict[str, Any]:
         current_round = state.get("round", 0)
         _notify_step("detector", current_round, state)
@@ -1004,14 +1084,83 @@ def build_graph(
         draft = state.get("draft", {})
         post_text = draft.get("post_text", "")
         candidates = state.get("candidates", [])
+        profile = state.get("profile", {})
 
         cust = state.get("customization") or {}
         uctx = state.get("user_context") or {}
+        retrieved = state.get("retrieved_context") or {}
         policy = state.get("policy") or {}
         whitelist_words = (cust.get("guidance") or {}).get("vocabulary_preferred") if not cust.get("is_empty", True) else None
         extra_banned = policy.get("banned_phrases_extra") if policy else None
-
         allow_emojis = bool(policy and policy.get("emoji_policy", "none") != "none")
+
+        extra_nums: List[str] = []
+        sample_texts: List[str] = []
+        if cust and not cust.get("is_empty", True):
+            g = cust.get("guidance") or {}
+            for f in (retrieved.get("facts") or g.get("business_facts") or []):
+                extra_nums.extend(f.get("numbers") or [])
+            sample_texts = [e.get("text", "") for e in (retrieved.get("exemplars") or g.get("exemplars") or []) if e.get("text")]
+
+        # 1. Cheapest-first: zero-LLM code checks before calling detector LLM
+        from app.services.candidate_evaluator import run_code_checks
+        from app.agents.scanner import scan
+
+        code_ctx = {
+            "profile": profile,
+            "key_facts": state.get("key_facts") or [],
+            "sources": candidates[:3],
+            "topic_title": state.get("topic_title") or "",
+            "history": state.get("history", []),
+            "recent_captions": state.get("recent_captions", []),
+            "policy": policy,
+            "extra_allowed_numbers": extra_nums or None,
+            "sample_texts": sample_texts or None,
+            "custom_instructions": uctx.get("custom_instructions") or "",
+            "scoped_rules": uctx.get("scoped_rules") or [],
+            "business_facts_text": uctx.get("business_facts_text") or "",
+            "business_facts": (cust.get("guidance") or {}).get("business_facts") or [],
+            "whitelist_words": whitelist_words,
+        }
+        code_issue_codes, code_hard_failures = run_code_checks(draft, code_ctx)
+        if code_hard_failures:
+            scan_res = scan(
+                post_text,
+                whitelist_words=whitelist_words,
+                extra_banned_phrases=extra_banned,
+                allow_emojis=allow_emojis,
+            )
+            seconds[f"detector_r{current_round}"] = round(time.perf_counter() - start_t, 3)
+            det_findings = [
+                {
+                    "source": "deterministic",
+                    "rule_id": sf.rule_id,
+                    "category": sf.category,
+                    "message": sf.message,
+                    "quote": sf.quote,
+                    "start": sf.start,
+                    "end": sf.end,
+                    "points": sf.points,
+                }
+                for sf in scan_res.findings
+            ]
+            return {
+                "detection_result": {
+                    "deterministic_score": scan_res.deterministic_score,
+                    "llm_score": 0,
+                    "final_score": max(scan_res.deterministic_score, settings.AI_SCORE_THRESHOLD),
+                    "passed": False,
+                    "threshold": settings.AI_SCORE_THRESHOLD,
+                    "category_scores": scan_res.category_scores,
+                    "findings": det_findings,
+                },
+                "findings": det_findings,
+                "code_check_failed": True,
+                "code_issue_codes": code_issue_codes,
+                "check_failures": code_hard_failures,
+                "counters": counters,
+                "seconds_per_node": seconds,
+            }
 
         counters["llm_calls"] = counters.get("llm_calls", 0) + 1
         try:
@@ -1027,6 +1176,9 @@ def build_graph(
                 playbook_rules=uctx.get("playbook_rules_text") or "",
                 business_facts=uctx.get("business_facts_text") or "",
                 post_type=state.get("post_type") or "technical_explainer",
+                topic_hint=state.get("topic_hint"),
+                audience=profile.get("audience") or "not provided",
+                tone=profile.get("tone") or "plain, direct",
             )
         except Exception as exc:
             seconds[f"detector_r{current_round}"] = round(time.perf_counter() - start_t, 3)
@@ -1042,11 +1194,13 @@ def build_graph(
         return {
             "detection_result": detection_res.model_dump(),
             "findings": detection_res.findings,
+            "code_check_failed": False,
+            "code_issue_codes": [],
             "counters": counters,
             "seconds_per_node": seconds,
         }
 
-    # Node 7: HARD CHECKS + SINGLE-CALL JUDGE SCORING (evaluate_candidate)
+    # Node 7: HARD CHECKS + CLAIM/ON-TOPIC + JUDGE SCORING (cheapest-first)
     def check_node(state: PipelineState) -> Dict[str, Any]:
         current_round = state.get("round", 0)
         _notify_step("check", current_round, state)
@@ -1060,6 +1214,29 @@ def build_graph(
         detection_dict = state.get("detection_result", {}) or {}
         slop_score = int(detection_dict.get("final_score", 0) or 0)
 
+        # If zero-LLM code checks already failed in detector_node, skip all LLM checks
+        if state.get("code_check_failed"):
+            code_failures = list(state.get("check_failures") or [])
+            code_issues = list(state.get("code_issue_codes") or [])
+            eval_dict = {
+                "passed_hard_checks": False,
+                "issue_codes": code_issues,
+                "hard_failures": code_failures,
+                "score": max(0, 30 - slop_score),
+                "sub_scores": {},
+                "critique": "; ".join(code_failures[:3]),
+                "ai_slop_score": slop_score,
+            }
+            seconds[f"check_r{current_round}"] = round(time.perf_counter() - start_t, 3)
+            return {
+                "eval_result": eval_dict,
+                "check_failures": code_failures,
+                "last_issue_codes": code_issues,
+                "last_critique": eval_dict["critique"],
+                "counters": counters,
+                "seconds_per_node": seconds,
+            }
+
         topic_title = state.get("topic_title") or (state.get("finder_output") or {}).get("topic_title") or chosen.get("title", "")
         topic_label = state.get("topic_label") or (state.get("finder_output") or {}).get("topic_label") or ""
         key_facts = state.get("key_facts") or (state.get("finder_output") or {}).get("key_facts") or []
@@ -1068,19 +1245,26 @@ def build_graph(
         retrieved = state.get("retrieved_context") or {}
         extra_nums: List[str] = []
         sample_texts: List[str] = []
+        whitelist_words = None
         if cust and not cust.get("is_empty", True):
             g = cust.get("guidance") or {}
+            whitelist_words = g.get("vocabulary_preferred")
             for f in (retrieved.get("facts") or g.get("business_facts") or []):
                 extra_nums.extend(f.get("numbers") or [])
             sample_texts = [e.get("text", "") for e in (retrieved.get("exemplars") or g.get("exemplars") or []) if e.get("text")]
 
         uctx = state.get("user_context") or {}
+        detector_passed = slop_score < settings.AI_SCORE_THRESHOLD
+        llm_budget_left = counters.get("llm_calls", 0) < (settings.MAX_LLM_CALLS_PER_RUN - 2)
+        run_extra_llm = detector_passed and llm_budget_left
+
         eval_context = {
             "profile": profile,
             "key_facts": key_facts,
             "sources": state.get("candidates", [])[:3],
             "topic_title": topic_title,
             "topic_label": topic_label,
+            "topic_hint": state.get("topic_hint"),
             "hook_style": state.get("hook_style") or "",
             "history": state.get("history", []),
             "recent_captions": state.get("recent_captions", []),
@@ -1092,10 +1276,20 @@ def build_graph(
             "scoped_rules": uctx.get("scoped_rules") or [],
             "business_facts_text": uctx.get("business_facts_text") or "",
             "business_facts": (cust.get("guidance") or {}).get("business_facts") or [],
+            "whitelist_words": whitelist_words,
+            "run_extra_llm_checks": run_extra_llm,
         }
 
-        counters["llm_calls"] = counters.get("llm_calls", 0) + 1
-        eval_res = evaluate_candidate(draft, eval_context, judge_model=_fast_model)
+        if run_extra_llm:
+            counters["llm_calls"] = counters.get("llm_calls", 0) + (3 if state.get("topic_hint") else 2)
+        elif llm_budget_left:
+            counters["llm_calls"] = counters.get("llm_calls", 0) + 1
+
+        eval_res = evaluate_candidate(
+            draft,
+            eval_context,
+            judge_model=_fast_model if llm_budget_left else None,
+        )
         eval_dict = eval_res.model_dump()
 
         seconds[f"check_r{current_round}"] = round(time.perf_counter() - start_t, 3)
@@ -1212,12 +1406,14 @@ def build_graph(
                 "counters": counters,
             }
 
-        # 2. Time budget check (90s)
+        # 2. Time budget / LLM cap / round cap check
         tb_deadline = state.get("time_budget_deadline")
         budget_hit = bool(tb_deadline and time.time() >= tb_deadline)
+        llm_cap_hit = counters.get("llm_calls", 0) >= settings.MAX_LLM_CALLS_PER_RUN
         round_cap_hit = (current_round + 1) >= MAX_ROUNDS
+        has_locked_topic = bool((state.get("topic_hint") or "").strip())
 
-        if budget_hit or round_cap_hit:
+        if budget_hit or llm_cap_hit or round_cap_hit:
             # One-time REPAIR if no candidate passed hard checks and failures are repairable
             if best_clean_draft is None and best_raw_draft and not repaired_once:
                 raw_codes = list(best_raw_eval.get("issue_codes") or issue_codes)
@@ -1288,8 +1484,9 @@ def build_graph(
                     "counters": counters,
                 }
 
-            # If NO candidate passed hard checks and we have not retried another topic yet (Phase 3)
-            if not budget_hit and topic_retry_count < 1 and (topic_index + 1 < len(topic_candidates)):
+            # If NO candidate passed hard checks:
+            # 1) Only retry another topic if topic_hint is NOT locked
+            if not has_locked_topic and not budget_hit and not llm_cap_hit and topic_retry_count < 1 and (topic_index + 1 < len(topic_candidates)):
                 next_topic_idx = topic_index + 1
                 next_topic = topic_candidates[next_topic_idx]
                 return {
@@ -1318,21 +1515,99 @@ def build_graph(
                     "counters": counters,
                 }
 
-            # Phase 2: Never return an error to the user; return best candidate across rounds
+            # 2) If topic_hint IS locked and we haven't retried GTM angle/hook once yet, retry SAME topic with new hook
+            if has_locked_topic and not budget_hit and not llm_cap_hit and topic_retry_count < 1:
+                return {
+                    "current_topic_index": topic_index,
+                    "topic_retry_count": topic_retry_count + 1,
+                    "current_round": 0,
+                    "round": 0,
+                    "repaired_once": False,
+                    "draft": None,
+                    "last_issue_codes": issue_codes,
+                    "last_critique": f"Previous hook/angle failed hard checks ({'; '.join(hard_failures[:3])}). Pick a completely different hook and angle for '{state.get('topic_hint')}'.",
+                    "switch_to_gtm": True,
+                    "is_loop_terminal": False,
+                    "rounds_history": rounds_history,
+                    "candidates_log": candidates_log,
+                    "counters": counters,
+                }
+
+            # 3) Before falling back, run ONE last rewrite from scratch with all failed reasons listed
             fallback_draft = best_raw_draft or draft
-            fallback_slop = int((best_raw_eval or {}).get("ai_slop_score", ai_slop_score))
+            fallback_eval = best_raw_eval or eval_dict
+            fallback_failures = list(fallback_eval.get("hard_failures") or hard_failures)
+            if not budget_hit and counters.get("llm_calls", 0) < settings.MAX_LLM_CALLS_PER_RUN and fallback_failures:
+                try:
+                    uctx = state.get("user_context") or {}
+                    cust = state.get("customization") or {}
+                    all_reasons = "\n".join(f"- {r}" for r in list(dict.fromkeys(fallback_failures)))
+                    scratch_block = (
+                        f"FINAL REWRITE FROM SCRATCH — PREVIOUS DRAFTS FAILED THESE HARD CHECKS:\n{all_reasons}\n"
+                        f"Fix EVERY single one: stay strictly on topic, no unsupported claims, no banned phrases, no em dashes, at most 1 question mark, paragraphs under 3 sentences, plain everyday words."
+                    )
+                    counters["llm_calls"] = counters.get("llm_calls", 0) + 1
+                    scratch_out = draft_initial_post(
+                        gtm_brief=state.get("gtm_brief") or {},
+                        sources=state.get("candidates", [])[:3],
+                        profile=state.get("profile", {}),
+                        model=_drafter_model,
+                        topic_label=state.get("topic_label") or "",
+                        angle=state.get("angle") or "",
+                        key_facts=state.get("key_facts") or [],
+                        hook_text=state.get("hook_text") or "",
+                        policy=state.get("policy"),
+                        customization_block=scratch_block,
+                        custom_instructions=uctx.get("custom_instructions") or "",
+                        playbook_rules=uctx.get("playbook_rules_text") or "",
+                        business_facts=uctx.get("business_facts_text") or "",
+                        previous_posts_voice=uctx.get("previous_posts_voice_text") or "",
+                        post_type=state.get("post_type") or "technical_explainer",
+                        topic_hint=state.get("topic_hint"),
+                    )
+                    scratch_dict = scratch_out.model_dump()
+                    from app.services.candidate_evaluator import run_code_checks
+                    s_codes, s_failures = run_code_checks(
+                        scratch_dict,
+                        {
+                            "profile": state.get("profile", {}),
+                            "key_facts": state.get("key_facts") or [],
+                            "sources": state.get("candidates", [])[:3],
+                            "topic_title": state.get("topic_title") or "",
+                            "history": state.get("history", []),
+                            "recent_captions": state.get("recent_captions", []),
+                            "policy": state.get("policy"),
+                            "custom_instructions": uctx.get("custom_instructions") or "",
+                            "scoped_rules": uctx.get("scoped_rules") or [],
+                            "business_facts_text": uctx.get("business_facts_text") or "",
+                            "business_facts": (cust.get("guidance") or {}).get("business_facts") or [],
+                        },
+                    )
+                    if not s_failures:
+                        fallback_draft = scratch_dict
+                        fallback_failures = []
+                    elif len(s_failures) < len(fallback_failures):
+                        fallback_draft = scratch_dict
+                        fallback_failures = s_failures
+                except Exception as exc:
+                    logger.warning(f"Final scratch rewrite failed (using best raw draft): {exc}")
+
+            # Never return an error to the user; return best draft with hidden flag if hard checks still failed
+            fallback_slop = int((fallback_eval or {}).get("ai_slop_score", ai_slop_score))
             return {
                 "round": current_round,
                 "current_round": current_round,
                 "current_topic_index": topic_index,
                 "best_draft": fallback_draft,
                 "best_clean_draft": fallback_draft,
-                "best_clean_score": int((best_raw_eval or {}).get("score", eval_score)),
+                "best_clean_score": int((fallback_eval or {}).get("score", eval_score)),
                 "best_clean_slop": fallback_slop,
                 "best_clean_round": current_round,
                 "best_score": fallback_slop,
                 "best_round": current_round,
                 "repaired_once": repaired_once,
+                "hard_check_fallback": bool(fallback_failures),
+                "failed_hard_checks": fallback_failures,
                 "is_loop_terminal": True,
                 "status": "succeeded",
                 "exit_reason": "best_raw_fallback",
@@ -1392,6 +1667,8 @@ def build_graph(
             "combined_score": best_clean_score,
             "stop_reason": exit_reason,
             "below_target": bool(best_clean_draft is not None and best_clean_score < MIN_ACCEPTABLE),
+            "hard_check_fallback": bool(state.get("hard_check_fallback", False)),
+            "failed_hard_checks": list(state.get("failed_hard_checks") or []),
             "llm_calls": counters.get("llm_calls", 0),
             "customization": {
                 "version_id": cust.get("version_id") or None,
@@ -1421,6 +1698,73 @@ def build_graph(
             }
 
         final_draft = dict(best_clean_draft)
+
+        # ONE GATE: run final code + claim + on-topic checks before returning any post
+        from app.services.candidate_evaluator import enforce_final_post_gate
+        uctx = state.get("user_context") or {}
+        whitelist_words = (cust.get("guidance") or {}).get("vocabulary_preferred") if not cust.get("is_empty", True) else None
+        gate_ctx = {
+            "profile": state.get("profile") or {},
+            "key_facts": key_facts,
+            "sources": state.get("candidates", [])[:3],
+            "topic_title": topic_title,
+            "topic_label": topic_label,
+            "topic_hint": state.get("topic_hint"),
+            "history": state.get("history", []),
+            "recent_captions": state.get("recent_captions", []),
+            "policy": state.get("policy"),
+            "custom_instructions": uctx.get("custom_instructions") or "",
+            "scoped_rules": uctx.get("scoped_rules") or [],
+            "business_facts_text": uctx.get("business_facts_text") or "",
+            "business_facts": (cust.get("guidance") or {}).get("business_facts") or [],
+            "whitelist_words": whitelist_words,
+        }
+
+        def _gate_rewrite(cur_draft: Dict[str, Any], failures: List[str]) -> Dict[str, Any]:
+            rw = rewrite_post_spans(
+                previous_draft=cur_draft,
+                findings=[],
+                check_failures=failures,
+                gtm_brief=gtm_brief,
+                sources=state.get("candidates", [])[:3],
+                profile=state.get("profile", {}),
+                model=_drafter_model,
+                topic_label=topic_label,
+                angle=state.get("angle") or "",
+                key_facts=key_facts,
+                hook_text=state.get("hook_text") or "",
+                policy=state.get("policy"),
+                custom_instructions=uctx.get("custom_instructions") or "",
+                playbook_rules=uctx.get("playbook_rules_text") or "",
+                business_facts=uctx.get("business_facts_text") or "",
+                previous_posts_voice=uctx.get("previous_posts_voice_text") or "",
+                post_type=state.get("post_type") or "technical_explainer",
+                topic_hint=state.get("topic_hint"),
+            )
+            return rw.model_dump()
+
+        gate_res = enforce_final_post_gate(
+            draft=final_draft,
+            context=gate_ctx,
+            judge_model=_fast_model,
+            rewrite_fn=_gate_rewrite,
+            max_rounds=MAX_ROUNDS,
+            llm_calls_used=counters.get("llm_calls", 0),
+            max_llm_calls=settings.MAX_LLM_CALLS_PER_RUN,
+        )
+        final_draft = gate_res["draft"]
+        counters["llm_calls"] = gate_res["llm_calls_used"]
+        internal_trace["hard_check_fallback"] = bool(not gate_res["passed"] or state.get("hard_check_fallback", False))
+        internal_trace["failed_hard_checks"] = list(gate_res["failures"] or state.get("failed_hard_checks") or [])
+        internal_trace["gate_checked"] = True
+
+        # Honest ai_score: None if no detector/check ran (never report sentinel 999)
+        rounds_hist = state.get("rounds_history", [])
+        raw_slop = best_clean_slop if (best_clean_slop is not None and int(best_clean_slop) < 999) else None
+        real_ai_score = raw_slop if rounds_hist else None
+        if real_ai_score is None:
+            logger.warning(f"post_loop_node: no detector round recorded for run_id={run_id}; ai_score=None")
+
         if settings.AUTO_IMAGE_ENABLED:
             if not final_draft.get("image_headline"):
                 from app.services.checks import generate_companion_image_headline
@@ -1436,15 +1780,15 @@ def build_graph(
         # Public audit trace (strictly excludes combined_score, below_target, raw errors, and prompts)
         agent_trace = {
             "status": "succeeded",
-            "final_score": best_clean_slop,
+            "final_score": real_ai_score,
             "best_round": best_clean_round,
-            "rounds_count": len(state.get("rounds_history", [])),
+            "rounds_count": len(rounds_hist),
             "finder": state.get("finder_output"),
             "topic_title": topic_title,
             "topic_label": topic_label,
             "key_facts": key_facts,
             "gtm_brief": gtm_brief,
-            "rounds": state.get("rounds_history", []),
+            "rounds": rounds_hist,
             "timings": seconds,
             "counters": counters,
         }
@@ -1455,8 +1799,9 @@ def build_graph(
             "status": "succeeded",
             "draft": final_draft,
             "best_draft": final_draft,
-            "ai_score": best_clean_slop,
-            "final_score": best_clean_slop,
+            "ai_score": real_ai_score,
+            "final_score": real_ai_score,
+            "gate_checked": True,
             "needs_review": False,
             "agent_trace": agent_trace,
             "internal_trace": internal_trace,
@@ -1725,75 +2070,87 @@ def extract_best_draft(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     )
 
 
-def _run_plain_fallback_drafter(
-    profile_dict: Dict[str, Any],
-    user_context_dict: Dict[str, Any],
-    topic_hint: Optional[str] = None,
+def _run_final_gate_on_recovered_state(
+    merged_state: Dict[str, Any],
     models: Optional[Dict[str, Any]] = None,
-) -> Optional[Dict[str, Any]]:
-    """Run one plain drafter call with user profile, customization, and playbook when no candidate exists."""
-    from langchain_core.messages import HumanMessage, SystemMessage
+) -> Dict[str, Any]:
+    """Run the single mandatory gate on any recovered draft that bypassed post_loop_node."""
+    from app.services.candidate_evaluator import enforce_final_post_gate
 
-    model = (models or {}).get("main") if isinstance(models, dict) else None
-    if model is None:
-        model = create_chat_model(settings.LLM_MODEL, temperature=0.7)
+    best = merged_state.get("best_clean_draft") or merged_state.get("best_draft") or merged_state.get("draft")
+    if not best:
+        return merged_state
 
-    role_title = profile_dict.get("role_title") or "Professional"
-    industry = profile_dict.get("industry") or "Technology"
-    niche = profile_dict.get("niche_description") or ""
-    audience = profile_dict.get("audience") or "Industry peers"
-    tone = profile_dict.get("tone") or "direct"
-    goals = profile_dict.get("goals") or "Share practical lessons"
-    custom_instr = user_context_dict.get("custom_instructions") or "None."
-    playbook = user_context_dict.get("playbook_rules_text") or "None."
-    facts = user_context_dict.get("business_facts_text") or "None."
-    topic_line = f"Topic or angle: {topic_hint.strip()}" if topic_hint and topic_hint.strip() else "Choose a concrete, practical topic from the user's niche."
+    models_dict = models or {}
+    fast_model = models_dict.get("fast") or models_dict.get("main") or create_chat_model(settings.LLM_MODEL_FAST, temperature=0.0)
+    drafter_model = models_dict.get("drafter") or models_dict.get("main") or create_chat_model(settings.LLM_MODEL, temperature=0.7)
 
-    sys_msg = SystemMessage(
-        content=(
-            "You write concise, authentic LinkedIn posts in plain English. "
-            "Follow these minimum rules: 400 to 2500 characters, no em dashes, "
-            "no generic filler, no markdown headers, and never output just a topic title."
+    cust = merged_state.get("customization") or {}
+    uctx = merged_state.get("user_context") or {}
+    counters = dict(merged_state.get("counters") or {})
+    whitelist_words = (cust.get("guidance") or {}).get("vocabulary_preferred") if not cust.get("is_empty", True) else None
+
+    gate_ctx = {
+        "profile": merged_state.get("profile") or {},
+        "key_facts": merged_state.get("key_facts") or [],
+        "sources": (merged_state.get("candidates") or [])[:3],
+        "topic_title": merged_state.get("topic_title") or "",
+        "topic_label": merged_state.get("topic_label") or "",
+        "topic_hint": merged_state.get("topic_hint"),
+        "history": merged_state.get("history") or [],
+        "recent_captions": merged_state.get("recent_captions") or [],
+        "policy": merged_state.get("policy"),
+        "custom_instructions": uctx.get("custom_instructions") or "",
+        "scoped_rules": uctx.get("scoped_rules") or [],
+        "business_facts_text": uctx.get("business_facts_text") or "",
+        "business_facts": (cust.get("guidance") or {}).get("business_facts") or [],
+        "whitelist_words": whitelist_words,
+    }
+
+    def _gate_rewrite(cur_draft: Dict[str, Any], failures: List[str]) -> Dict[str, Any]:
+        rw = rewrite_post_spans(
+            previous_draft=cur_draft,
+            findings=[],
+            check_failures=failures,
+            gtm_brief=merged_state.get("gtm_brief") or {},
+            sources=(merged_state.get("candidates") or [])[:3],
+            profile=merged_state.get("profile") or {},
+            model=drafter_model,
+            topic_label=merged_state.get("topic_label") or "",
+            angle=merged_state.get("angle") or "",
+            key_facts=merged_state.get("key_facts") or [],
+            hook_text=merged_state.get("hook_text") or "",
+            policy=merged_state.get("policy"),
+            custom_instructions=uctx.get("custom_instructions") or "",
+            playbook_rules=uctx.get("playbook_rules_text") or "",
+            business_facts=uctx.get("business_facts_text") or "",
+            previous_posts_voice=uctx.get("previous_posts_voice_text") or "",
+            post_type=merged_state.get("post_type") or "technical_explainer",
+            topic_hint=merged_state.get("topic_hint"),
         )
+        return rw.model_dump()
+
+    gate_res = enforce_final_post_gate(
+        draft=best,
+        context=gate_ctx,
+        judge_model=fast_model,
+        rewrite_fn=_gate_rewrite,
+        max_rounds=MAX_ROUNDS,
+        llm_calls_used=counters.get("llm_calls", 0),
+        max_llm_calls=settings.MAX_LLM_CALLS_PER_RUN,
     )
-    hum_msg = HumanMessage(
-        content=(
-            f"Author role: {role_title} in {industry}\n"
-            f"Niche: {niche}\n"
-            f"Audience: {audience}\n"
-            f"Tone: {tone}\n"
-            f"Goals: {goals}\n"
-            f"Custom instructions: {custom_instr[:800]}\n"
-            f"Playbook rules: {playbook[:800]}\n"
-            f"Business facts: {facts[:600]}\n"
-            f"{topic_line}\n\n"
-            "Write the LinkedIn post text only."
-        )
-    )
-    try:
-        res = model.invoke([sys_msg, hum_msg])
-        text_val = getattr(res, "content", res)
-        if isinstance(text_val, list):
-            text_val = "\n".join(
-                str(part.get("text", "")) if isinstance(part, dict) else str(part)
-                for part in text_val
-            )
-        post_text = str(text_val or "").strip()
-        if not post_text or len(post_text) < 80:
-            return None
-        if topic_hint and post_text.lower() == topic_hint.strip().lower():
-            return None
-        if len(post_text) > 3000:
-            post_text = post_text[:2997].rstrip() + "..."
-        return {
-            "post_text": post_text,
-            "hashtags": [],
-            "image_headline": "",
-            "first_comment": "",
-        }
-    except Exception as exc:
-        logger.warning(f"Plain fallback drafter failed: {exc}")
-        return None
+    counters["llm_calls"] = gate_res["llm_calls_used"]
+    merged_state["counters"] = counters
+    merged_state["draft"] = gate_res["draft"]
+    merged_state["best_draft"] = gate_res["draft"]
+    merged_state["best_clean_draft"] = gate_res["draft"]
+    merged_state["gate_checked"] = True
+    it = dict(merged_state.get("internal_trace") or {})
+    it["hard_check_fallback"] = bool(not gate_res["passed"] or it.get("hard_check_fallback", False))
+    it["failed_hard_checks"] = list(gate_res["failures"] or it.get("failed_hard_checks") or [])
+    it["gate_checked"] = True
+    merged_state["internal_trace"] = it
+    return merged_state
 
 
 def execute_pipeline(
@@ -1824,6 +2181,12 @@ def execute_pipeline(
             profile_dict = merged_profile
         except Exception as exc:
             logger.warning(f"Could not load content profile for user {user_id}: {exc}")
+
+    # Sanitize brand_name: treat blank, "ai", or "autopulse" as "not provided"
+    profile_dict = dict(profile_dict or {})
+    raw_brand = str(profile_dict.get("brand_name") or "").strip()
+    if not raw_brand or raw_brand.lower() in {"ai", "autopulse"}:
+        profile_dict["brand_name"] = "not provided"
 
     # Load unified user context (compiled CustomizationContext + profile + scoped rules + history)
     customization_dict: Dict[str, Any] = {"is_empty": True}
@@ -2018,9 +2381,22 @@ def execute_pipeline(
             merged_state["error_code"] = None
             merged_state["error_detail"] = None
             merged_state["exit_reason"] = "recovered_best_draft"
+            if not merged_state.get("gate_checked"):
+                with usage_logging_context(run_id=run_id, user_id=user_id, kind=run_kind):
+                    merged_state = _run_final_gate_on_recovered_state(merged_state, models=models)
+                best = merged_state.get("draft") or best
             if event_emitter is not None:
-                rounds_used = max(1, len(merged_state.get("rounds_history", [])))
-                ai_score = int(merged_state.get("best_clean_slop") or merged_state.get("ai_score") or 0)
+                rounds_hist = merged_state.get("rounds_history", [])
+                rounds_used = len(rounds_hist)
+                ai_score = (
+                    int(merged_state.get("best_clean_slop"))
+                    if merged_state.get("best_clean_slop") is not None and int(merged_state.get("best_clean_slop")) < 999
+                    else (
+                        int(merged_state.get("ai_score"))
+                        if merged_state.get("ai_score") is not None and int(merged_state.get("ai_score")) < 999
+                        else None
+                    )
+                )
                 event_emitter.emit_run_completed(best, ai_score, rounds_used)
         else:
             merged_state["status"] = "failed_error"
@@ -2042,49 +2418,70 @@ def execute_pipeline(
 
     merged_state["last_node"] = last_node
 
-    # Safety net: if not cancelled and we have a best candidate despite an error/timeout, recover it
+    # Safety net: if not cancelled and we have a best candidate, enforce ONE GATE and ensure trace + honest metrics
     if not merged_state.get("cancelled"):
         best = extract_best_draft(merged_state)
-        if best and (merged_state.get("status") in ("failed_error", "failed", "failed_quality", "timed_out") or merged_state.get("error_code")):
-            merged_state["draft"] = best
-            merged_state["best_draft"] = best
-            merged_state["status"] = "succeeded"
-            merged_state["error_code"] = None
-            merged_state["error_detail"] = None
-            merged_state["exit_reason"] = merged_state.get("exit_reason") or "recovered_best_draft"
-            if event_emitter is not None:
-                rounds_used = max(1, len(merged_state.get("rounds_history", [])))
-                ai_score = int(merged_state.get("best_clean_slop") or merged_state.get("ai_score") or 0)
-                event_emitter.emit_run_completed(best, ai_score, rounds_used)
-        elif best is None and merged_state.get("error_code") not in ("daily_spend_limit", "max_llm_calls"):
-            # Try one plain drafter call with user's profile, customization, and playbook
-            real_err_before = merged_state.get("real_error") or merged_state.get("error_detail")
-            fallback_draft = _run_plain_fallback_drafter(
-                profile_dict=profile_dict or {},
-                user_context_dict=user_context_dict or {},
-                topic_hint=topic_hint,
-                models=models,
-            )
-            if fallback_draft:
-                merged_state["draft"] = fallback_draft
-                merged_state["best_draft"] = fallback_draft
-                merged_state["best_clean_draft"] = fallback_draft
+        if best:
+            if not merged_state.get("gate_checked"):
+                with usage_logging_context(run_id=run_id, user_id=user_id, kind=run_kind):
+                    merged_state = _run_final_gate_on_recovered_state(merged_state, models=models)
+                best = merged_state.get("draft") or best
+            if merged_state.get("status") in ("failed_error", "failed", "failed_quality", "timed_out") or merged_state.get("error_code"):
+                merged_state["draft"] = best
+                merged_state["best_draft"] = best
                 merged_state["status"] = "succeeded"
                 merged_state["error_code"] = None
                 merged_state["error_detail"] = None
-                merged_state["exit_reason"] = "plain_fallback"
+                merged_state["exit_reason"] = merged_state.get("exit_reason") or "recovered_best_draft"
                 if event_emitter is not None:
-                    event_emitter.emit_run_completed(fallback_draft, 0, max(1, len(merged_state.get("rounds_history", []))))
-            else:
-                from app.services.run_errors import ERROR_CATEGORY_TEMPORARY_PROBLEM, MSG_TEMPORARY_PROBLEM
-                merged_state["status"] = "failed_error"
-                merged_state["error_code"] = merged_state.get("error_code") or "pipeline_error"
-                merged_state["error_category"] = ERROR_CATEGORY_TEMPORARY_PROBLEM
-                merged_state["failed_stage"] = merged_state.get("failed_stage") or merged_state.get("error_node") or last_node
-                merged_state["real_error"] = real_err_before or f"Pipeline stopped at {last_node} without producing a draft."
-                merged_state["error_detail"] = MSG_TEMPORARY_PROBLEM
-                if event_emitter is not None:
-                    event_emitter.emit_run_failed(MSG_TEMPORARY_PROBLEM)
+                    rounds_hist = merged_state.get("rounds_history", [])
+                    rounds_used = len(rounds_hist)
+                    ai_score = (
+                        int(merged_state.get("best_clean_slop"))
+                        if merged_state.get("best_clean_slop") is not None
+                        else (int(merged_state.get("ai_score")) if merged_state.get("ai_score") is not None else None)
+                    )
+                    event_emitter.emit_run_completed(best, ai_score, rounds_used)
+            # Ensure agent_trace is always populated whenever a post is returned
+            if not merged_state.get("agent_trace"):
+                rounds_hist = merged_state.get("rounds_history", [])
+                real_score = (
+                    int(merged_state.get("best_clean_slop"))
+                    if merged_state.get("best_clean_slop") is not None and int(merged_state.get("best_clean_slop")) < 999
+                    else (
+                        int(merged_state.get("ai_score"))
+                        if merged_state.get("ai_score") is not None and int(merged_state.get("ai_score")) < 999
+                        else None
+                    )
+                )
+                if real_score is None:
+                    logger.warning(f"execute_pipeline: returning draft for run_id={run_id} with ai_score=None (no detector check ran)")
+                merged_state["ai_score"] = real_score
+                merged_state["agent_trace"] = {
+                    "status": merged_state.get("status") or "succeeded",
+                    "final_score": real_score,
+                    "best_round": merged_state.get("best_clean_round", 0),
+                    "rounds_count": len(rounds_hist),
+                    "finder": merged_state.get("finder_output"),
+                    "topic_title": merged_state.get("topic_title") or "",
+                    "topic_label": merged_state.get("topic_label") or "",
+                    "key_facts": merged_state.get("key_facts") or [],
+                    "gtm_brief": merged_state.get("gtm_brief"),
+                    "rounds": rounds_hist,
+                    "timings": merged_state.get("seconds_per_node") or {},
+                    "counters": merged_state.get("counters") or {},
+                }
+        elif merged_state.get("error_code") not in ("daily_spend_limit", "max_llm_calls"):
+            real_err_before = merged_state.get("real_error") or merged_state.get("error_detail")
+            from app.services.run_errors import ERROR_CATEGORY_TEMPORARY_PROBLEM, MSG_TEMPORARY_PROBLEM
+            merged_state["status"] = "failed_error"
+            merged_state["error_code"] = merged_state.get("error_code") or "pipeline_error"
+            merged_state["error_category"] = ERROR_CATEGORY_TEMPORARY_PROBLEM
+            merged_state["failed_stage"] = merged_state.get("failed_stage") or merged_state.get("error_node") or last_node
+            merged_state["real_error"] = real_err_before or f"Pipeline stopped at {last_node} without producing a draft."
+            merged_state["error_detail"] = MSG_TEMPORARY_PROBLEM
+            if event_emitter is not None:
+                event_emitter.emit_run_failed(MSG_TEMPORARY_PROBLEM)
 
     # Record event write overhead into internal_trace if present
     if event_emitter is not None:
