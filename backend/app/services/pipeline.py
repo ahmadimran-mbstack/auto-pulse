@@ -2275,18 +2275,12 @@ def execute_pipeline(
         "best_score": 999,
     }
 
-    app = build_graph(
-        search_tool=search_tool,
-        models=models,
-        step_callback=step_callback,
-    )
-
     if event_emitter is not None:
         event_emitter.emit_run_started()
-        event_emitter.emit_agent_started("finder", "Searching for fresh topics in your space.", 1)
 
     from app.services.quota import RunBudgetExceeded
     from app.services.usage_logger import aggregate_run_usage, usage_logging_context
+    from app.services.writing_flow import run_writing_flow
     import threading
 
     global _PIPELINE_SEMAPHORE
@@ -2313,99 +2307,58 @@ def execute_pipeline(
     except Exception as exc:
         logger.debug(f"Could not check docs_token_limit in execute_pipeline: {exc}")
 
-    # Stream updates through LangGraph so events emit live and cancellation is checked between steps
     merged_state: Dict[str, Any] = dict(initial_state)
-    prev_best_score = -1
-    last_node = "finder"
-
+    last_node = "brief"
     run_kind = "playground" if is_manual else "scheduled"
+    models_dict = models or {}
 
     try:
         with _PIPELINE_SEMAPHORE:
             with usage_logging_context(run_id=run_id, user_id=user_id, kind=run_kind):
-                for chunk in app.stream(
-                    initial_state,
-                    config={
-                        "recursion_limit": 150,
-                        "configurable": {"thread_id": thread_id},
-                    },
-                    stream_mode="updates",
-                ):
-                    if not isinstance(chunk, dict):
-                        continue
-                    for node_name, update in chunk.items():
-                        last_node = str(node_name)
-                        if isinstance(update, dict):
-                            merged_state.update(update)
-                            prev_best_score = _emit_events_for_node(
-                                node_name, update, merged_state, event_emitter, prev_best_score
-                            )
-
-                    # Check user cancellation between node steps
-                    if event_emitter is not None and event_emitter.is_cancelled():
-                        merged_state["cancelled"] = True
-                        merged_state["status"] = "cancelled"
-                        if merged_state.get("best_clean_draft"):
-                            merged_state["draft"] = merged_state["best_clean_draft"]
-                            merged_state["best_draft"] = merged_state["best_clean_draft"]
-                            merged_state["ai_score"] = merged_state.get("best_clean_slop", 0)
-                        event_emitter.flush()
-                        break
-    except RunBudgetExceeded as budget_exc:
-        logger.warning(f"Pipeline budget stop for run {run_id} at node {last_node}: {budget_exc.reason}")
-        best = extract_best_draft(merged_state)
-        if best:
-            merged_state["draft"] = best
-            merged_state["best_draft"] = best
-            merged_state["status"] = "succeeded"
-            merged_state["error_code"] = None
-            merged_state["error_detail"] = None
-            merged_state["exit_reason"] = budget_exc.reason
-            if event_emitter is not None:
-                rounds_used = max(1, len(merged_state.get("rounds_history", [])))
-                ai_score = int(merged_state.get("best_clean_slop") or merged_state.get("ai_score") or 0)
-                event_emitter.emit_run_completed(best, ai_score, rounds_used)
-        else:
-            merged_state["status"] = "failed_error"
-            merged_state["error_code"] = budget_exc.reason
-            merged_state["error_node"] = last_node
-            merged_state["failed_stage"] = last_node
-            merged_state["real_error"] = str(budget_exc)
-    except Exception as exc:
-        logger.error(f"Pipeline execution error for run {run_id} at node {last_node}: {exc}", exc_info=True)
-        best = extract_best_draft(merged_state)
-        if best:
-            merged_state["draft"] = best
-            merged_state["best_draft"] = best
-            merged_state["status"] = "succeeded"
-            merged_state["error_code"] = None
-            merged_state["error_detail"] = None
-            merged_state["exit_reason"] = "recovered_best_draft"
-            if not merged_state.get("gate_checked"):
-                with usage_logging_context(run_id=run_id, user_id=user_id, kind=run_kind):
-                    merged_state = _run_final_gate_on_recovered_state(merged_state, models=models)
-                best = merged_state.get("draft") or best
-            if event_emitter is not None:
-                rounds_hist = merged_state.get("rounds_history", [])
-                rounds_used = len(rounds_hist)
-                ai_score = (
-                    int(merged_state.get("best_clean_slop"))
-                    if merged_state.get("best_clean_slop") is not None and int(merged_state.get("best_clean_slop")) < 999
-                    else (
-                        int(merged_state.get("ai_score"))
-                        if merged_state.get("ai_score") is not None and int(merged_state.get("ai_score")) < 999
-                        else None
-                    )
+                flow_result = run_writing_flow(
+                    user_id=user_id,
+                    profile=profile_dict,
+                    user_context=user_context_dict,
+                    history=history,
+                    topic_hint=topic_hint,
+                    policy=policy_dict,
+                    fast_model=models_dict.get("fast") or models_dict.get("main"),
+                    main_model=models_dict.get("main"),
+                    drafter_model=models_dict.get("drafter") or models_dict.get("main"),
+                    detector_model=models_dict.get("detector") or models_dict.get("main"),
+                    step_callback=step_callback,
+                    event_emitter=event_emitter,
                 )
-                event_emitter.emit_run_completed(best, ai_score, rounds_used)
-        else:
-            merged_state["status"] = "failed_error"
-            merged_state["error_code"] = "pipeline_error"
-            merged_state["error_node"] = last_node
-            merged_state["failed_stage"] = last_node
-            merged_state["real_error"] = f"{type(exc).__name__}: {str(exc)[:800]}"
+                merged_state.update(flow_result)
+                last_node = str(flow_result.get("failed_stage") or flow_result.get("status") or "succeeded")
+    except RunBudgetExceeded as budget_exc:
+        logger.warning(f"Pipeline budget stop for run {run_id}: {budget_exc.reason}")
+        merged_state["status"] = "failed_error"
+        merged_state["error_code"] = budget_exc.reason
+        merged_state["error_node"] = last_node
+        merged_state["failed_stage"] = last_node
+        merged_state["real_error"] = str(budget_exc)
+        merged_state["error_detail"] = PLAIN_TECH_ERROR_MESSAGE
+        merged_state["draft"] = None
+        merged_state["best_draft"] = None
+        if event_emitter is not None:
+            event_emitter.emit_run_failed(PLAIN_TECH_ERROR_MESSAGE)
+    except Exception as exc:
+        logger.error(f"Pipeline execution error for run {run_id}: {exc}", exc_info=True)
+        from app.services.run_errors import ERROR_CATEGORY_TEMPORARY_PROBLEM, MSG_TEMPORARY_PROBLEM
+        merged_state["status"] = "failed_error"
+        merged_state["error_code"] = "pipeline_error"
+        merged_state["error_category"] = ERROR_CATEGORY_TEMPORARY_PROBLEM
+        merged_state["error_node"] = last_node
+        merged_state["failed_stage"] = last_node
+        merged_state["real_error"] = f"{type(exc).__name__}: {str(exc)[:800]}"
+        merged_state["error_detail"] = MSG_TEMPORARY_PROBLEM
+        merged_state["draft"] = None
+        merged_state["best_draft"] = None
+        if event_emitter is not None:
+            event_emitter.emit_run_failed(MSG_TEMPORARY_PROBLEM)
 
-    # Populate counters from llm_call_log for this run_id
+    # Populate counters from llm_call_log for this run_id when DB logging is active
     if run_id:
         try:
             from app.db.session import SessionLocal
@@ -2417,71 +2370,6 @@ def execute_pipeline(
             logger.warning(f"Failed to aggregate llm_call_log for run {run_id}: {exc}")
 
     merged_state["last_node"] = last_node
-
-    # Safety net: if not cancelled and we have a best candidate, enforce ONE GATE and ensure trace + honest metrics
-    if not merged_state.get("cancelled"):
-        best = extract_best_draft(merged_state)
-        if best:
-            if not merged_state.get("gate_checked"):
-                with usage_logging_context(run_id=run_id, user_id=user_id, kind=run_kind):
-                    merged_state = _run_final_gate_on_recovered_state(merged_state, models=models)
-                best = merged_state.get("draft") or best
-            if merged_state.get("status") in ("failed_error", "failed", "failed_quality", "timed_out") or merged_state.get("error_code"):
-                merged_state["draft"] = best
-                merged_state["best_draft"] = best
-                merged_state["status"] = "succeeded"
-                merged_state["error_code"] = None
-                merged_state["error_detail"] = None
-                merged_state["exit_reason"] = merged_state.get("exit_reason") or "recovered_best_draft"
-                if event_emitter is not None:
-                    rounds_hist = merged_state.get("rounds_history", [])
-                    rounds_used = len(rounds_hist)
-                    ai_score = (
-                        int(merged_state.get("best_clean_slop"))
-                        if merged_state.get("best_clean_slop") is not None
-                        else (int(merged_state.get("ai_score")) if merged_state.get("ai_score") is not None else None)
-                    )
-                    event_emitter.emit_run_completed(best, ai_score, rounds_used)
-            # Ensure agent_trace is always populated whenever a post is returned
-            if not merged_state.get("agent_trace"):
-                rounds_hist = merged_state.get("rounds_history", [])
-                real_score = (
-                    int(merged_state.get("best_clean_slop"))
-                    if merged_state.get("best_clean_slop") is not None and int(merged_state.get("best_clean_slop")) < 999
-                    else (
-                        int(merged_state.get("ai_score"))
-                        if merged_state.get("ai_score") is not None and int(merged_state.get("ai_score")) < 999
-                        else None
-                    )
-                )
-                if real_score is None:
-                    logger.warning(f"execute_pipeline: returning draft for run_id={run_id} with ai_score=None (no detector check ran)")
-                merged_state["ai_score"] = real_score
-                merged_state["agent_trace"] = {
-                    "status": merged_state.get("status") or "succeeded",
-                    "final_score": real_score,
-                    "best_round": merged_state.get("best_clean_round", 0),
-                    "rounds_count": len(rounds_hist),
-                    "finder": merged_state.get("finder_output"),
-                    "topic_title": merged_state.get("topic_title") or "",
-                    "topic_label": merged_state.get("topic_label") or "",
-                    "key_facts": merged_state.get("key_facts") or [],
-                    "gtm_brief": merged_state.get("gtm_brief"),
-                    "rounds": rounds_hist,
-                    "timings": merged_state.get("seconds_per_node") or {},
-                    "counters": merged_state.get("counters") or {},
-                }
-        elif merged_state.get("error_code") not in ("daily_spend_limit", "max_llm_calls"):
-            real_err_before = merged_state.get("real_error") or merged_state.get("error_detail")
-            from app.services.run_errors import ERROR_CATEGORY_TEMPORARY_PROBLEM, MSG_TEMPORARY_PROBLEM
-            merged_state["status"] = "failed_error"
-            merged_state["error_code"] = merged_state.get("error_code") or "pipeline_error"
-            merged_state["error_category"] = ERROR_CATEGORY_TEMPORARY_PROBLEM
-            merged_state["failed_stage"] = merged_state.get("failed_stage") or merged_state.get("error_node") or last_node
-            merged_state["real_error"] = real_err_before or f"Pipeline stopped at {last_node} without producing a draft."
-            merged_state["error_detail"] = MSG_TEMPORARY_PROBLEM
-            if event_emitter is not None:
-                event_emitter.emit_run_failed(MSG_TEMPORARY_PROBLEM)
 
     # Record event write overhead into internal_trace if present
     if event_emitter is not None:
