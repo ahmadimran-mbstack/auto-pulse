@@ -34,7 +34,7 @@ from app.services.writing_checks import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_READER = "non-technical business owners and managers who might need the user's service"
-MAX_REWRITE_ROUNDS = 3
+MAX_REWRITE_ROUNDS = 2  # Round 1 (0) + up to 2 rewrites (1, 2) + 1 regen (3) = 4 rounds hard cap
 DEFAULT_MAX_LLM_CALLS = 25
 
 STYLE_EXAMPLES_TEXT = """Example A (topic: missed calls)
@@ -840,9 +840,36 @@ def run_writing_flow(
     all_failures_seen: List[str] = []
     rounds_history: List[Dict[str, Any]] = []
     rounds_used = 0
+    best_stored: Optional[Dict[str, Any]] = None
+
+    def _candidate_rank(g_res: Dict[str, Any], p_text: str) -> tuple:
+        wc = count_words(p_text)
+        wc_dist = 0 if 120 <= wc <= 200 else (120 - wc if wc < 120 else wc - 200)
+        return (
+            1 if g_res.get("passed") else 0,
+            1 if g_res.get("hard_passed") else 0,
+            -len(g_res.get("failures") or []),
+            -wc_dist,
+            -(g_res.get("ai_score") if g_res.get("ai_score") is not None else 50),
+        )
+
+    def _record_best_candidate(p_text: str, h_tags: List[str], g_res: Dict[str, Any]) -> None:
+        nonlocal best_stored
+        if not (p_text or "").strip():
+            return
+        rank = _candidate_rank(g_res, p_text)
+        if best_stored is None or rank > best_stored["rank"]:
+            best_stored = {
+                "rank": rank,
+                "post_text": p_text,
+                "hashtags": list(h_tags),
+                "gate": dict(g_res),
+            }
+
     outline = _run_outline()
     post_text, hashtags = _run_draft_and_simplify(outline, round_num=0)
     gate = _run_gate(post_text, round_num=0)
+    _record_best_candidate(post_text, hashtags, gate)
     all_failures_seen.extend(gate["failures"])
     rounds_history.append({
         "round": 0,
@@ -852,34 +879,36 @@ def run_writing_flow(
         "metrics": gate["code_metrics"],
     })
 
-    while not gate["passed"] and rounds_used < MAX_REWRITE_ROUNDS:
-        rounds_used += 1
-        post_text, hashtags = _run_draft_and_simplify(
-            outline,
-            round_num=rounds_used,
-            previous_draft=post_text,
-            failure_reasons=gate["failures"],
-            failing_para_indices=gate["failing_paragraphs"],
-        )
-        gate = _run_gate(post_text, round_num=rounds_used)
-        all_failures_seen.extend(gate["failures"])
-        rounds_history.append({
-            "round": rounds_used,
-            "passed": gate["passed"],
-            "ai_score": gate["ai_score"],
-            "failures": list(gate["failures"]),
-            "metrics": gate["code_metrics"],
-        })
+    try:
+        while not gate["passed"] and rounds_used < MAX_REWRITE_ROUNDS:
+            rounds_used += 1
+            post_text, hashtags = _run_draft_and_simplify(
+                outline,
+                round_num=rounds_used,
+                previous_draft=post_text,
+                failure_reasons=gate["failures"],
+                failing_para_indices=gate["failing_paragraphs"],
+            )
+            gate = _run_gate(post_text, round_num=rounds_used)
+            _record_best_candidate(post_text, hashtags, gate)
+            all_failures_seen.extend(gate["failures"])
+            rounds_history.append({
+                "round": rounds_used,
+                "passed": gate["passed"],
+                "ai_score": gate["ai_score"],
+                "failures": list(gate["failures"]),
+                "metrics": gate["code_metrics"],
+            })
 
-    # If still failing a hard check after 3 rewrite rounds: 1 last full regen from Step 3
-    if not gate["hard_passed"] or not gate["passed"]:
-        if not gate["hard_passed"]:
-            logger.info("[WRITING FLOW] Hard check still failing after 3 rewrites; running 1 full regeneration from Step 3.")
+        # Hard cap: at most 4 rounds total (rounds_used 0, 1, 2, 3). Never go to Round 5.
+        if not gate["hard_passed"] and rounds_used < 3:
+            logger.info("[WRITING FLOW] Hard check still failing; running final Round 4 regeneration from Step 3.")
             regen_reasons = list(dict.fromkeys(all_failures_seen))[-10:]
             outline = _run_outline(failure_reasons=regen_reasons)
             rounds_used += 1
             post_text, hashtags = _run_draft_and_simplify(outline, round_num=rounds_used)
             gate = _run_gate(post_text, round_num=rounds_used, force_detector=True)
+            _record_best_candidate(post_text, hashtags, gate)
             all_failures_seen.extend(gate["failures"])
             rounds_history.append({
                 "round": rounds_used,
@@ -889,10 +918,23 @@ def run_writing_flow(
                 "failures": list(gate["failures"]),
                 "metrics": gate["code_metrics"],
             })
+    except Exception as flow_exc:
+        if best_stored is not None:
+            logger.warning(f"[WRITING FLOW] Hit {type(flow_exc).__name__}: {flow_exc}; returning best stored post.")
+            post_text = best_stored["post_text"]
+            hashtags = best_stored["hashtags"]
+            gate = best_stored["gate"]
+        else:
+            raise
 
-    # Last-resort code sentence trim if hard checks still fail
+    # Safety net after 4 rounds: pick the best stored post if current round wasn't the best
+    if best_stored is not None and _candidate_rank(gate, post_text) < best_stored["rank"]:
+        post_text = best_stored["post_text"]
+        hashtags = best_stored["hashtags"]
+        gate = best_stored["gate"]
+
+    # Try deterministic cleanup if hard checks didn't pass; if still imperfect, still ship best stored post
     if not gate["hard_passed"]:
-        logger.warning("[WRITING FLOW] Full regen still failed hard checks; attempting deterministic sentence trim.")
         trimmed = trim_offending_sentences_in_code(
             post_text=post_text,
             unsupported_sentences=gate.get("unsupported_sentences"),
@@ -911,36 +953,9 @@ def run_writing_flow(
             gate["code_metrics"] = recheck["metrics"]
             gate["failures"] = []
         else:
-            # Never ship a post that failed hard checks
-            internal_trace = {
-                "brief": brief.model_dump(),
-                "chosen_hook": chosen_hook,
-                "hook_score": hook_score,
-                "rounds_used": rounds_used,
-                "llm_calls": tracker.llm_calls,
-                "failed_hard_checks": recheck["failures"],
-                "all_failures_seen": list(dict.fromkeys(all_failures_seen)),
-                "gate_checked": True,
-            }
-            if event_emitter:
-                event_emitter.emit_run_failed(PLAIN_TECH_ERROR_MESSAGE)
-            return {
-                "status": "failed_error",
-                "error_code": "hard_gate_failed",
-                "error_category": "temporary_problem",
-                "failed_stage": "gate",
-                "real_error": "; ".join(recheck["failures"]),
-                "error_detail": PLAIN_TECH_ERROR_MESSAGE,
-                "draft": None,
-                "best_draft": None,
-                "hook_score": hook_score,
-                "round": rounds_used,
-                "ai_score": gate["ai_score"],
-                "gate_checked": True,
-                "all_failures_seen": list(dict.fromkeys(all_failures_seen)),
-                "internal_trace": internal_trace,
-                "counters": {"search_calls": 0, "llm_calls": tracker.llm_calls, "tokens_in": 0, "tokens_out": 0},
-            }
+            logger.warning(
+                f"[WRITING FLOW] 4-round hard cap reached; returning best stored post with remaining notes: {recheck['failures']}"
+            )
 
     # Ensure we have an honest ai_score if detector didn't run on the final round
     if gate["ai_score"] is None:

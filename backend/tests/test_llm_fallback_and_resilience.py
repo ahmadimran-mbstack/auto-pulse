@@ -255,6 +255,7 @@ def test_4_both_providers_failing_clean_failure_no_fake_pass(monkeypatch):
 def test_5_missing_groq_key_warns_once_and_works_when_primary_healthy(monkeypatch, caplog):
     get_circuit_breaker().reset()
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(llm_client.settings, "GROQ_API_KEY", None)
     monkeypatch.setattr(llm_client, "_GROQ_MISSING_WARNED", False)
 
     class HealthyPrimary:
