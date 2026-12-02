@@ -7,6 +7,7 @@ from app.models.slack import SlackIntegration, SlackApprovalMessage
 from app.models.subscription import Payment, ReminderSent, Subscription
 from app.models.plan import Plan
 from app.models.usage import LLMCallLog, SpendAlert
+from app.models.image_log import ImageGenerationLog
 from app.models.admin import AdminAuditLog, DeletedAccount, EmailLog
 from app.models.support import SupportTicket, SupportTicketMessage
 from app.models.customization import (
@@ -35,6 +36,7 @@ __all__ = [
     "Plan",
     "LLMCallLog",
     "SpendAlert",
+    "ImageGenerationLog",
     "AdminAuditLog",
     "DeletedAccount",
     "EmailLog",
