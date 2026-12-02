@@ -61,9 +61,10 @@ class Settings(BaseSettings):
     LLM_MODEL_DRAFTER: str = "gemini-3.5-flash-lite"
     LLM_MODEL_FINDER: str = "gemini-3.5-flash-lite"
     LLM_MODEL_GTM: str = "gemini-3.5-flash-lite"
+    GROQ_API_KEY: Optional[str] = None
     GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-120b"
     LLM_CALL_TIMEOUT_SECONDS: float = 30.0
-    TOTAL_RUN_TIMEOUT_SECONDS: float = 120.0
+    TOTAL_RUN_TIMEOUT_SECONDS: float = 240.0
 
     # Multi-agent thresholds and iteration bounds
     AI_SCORE_THRESHOLD: int = 15

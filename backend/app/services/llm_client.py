@@ -28,7 +28,7 @@ _PRIMARY_CACHE_LOCK = threading.Lock()
 class PrimaryCircuitBreaker:
     """Skip primary model for cooldown_seconds after threshold failures within window_seconds."""
 
-    def __init__(self, threshold: int = 3, window_seconds: float = 60.0, cooldown_seconds: float = 60.0):
+    def __init__(self, threshold: int = 3, window_seconds: float = 60.0, cooldown_seconds: float = 300.0):
         self.threshold = threshold
         self.window_seconds = window_seconds
         self.cooldown_seconds = cooldown_seconds
@@ -78,7 +78,7 @@ def get_circuit_breaker() -> PrimaryCircuitBreaker:
 
 def _get_groq_api_key() -> Optional[str]:
     global _GROQ_MISSING_WARNED
-    key = os.environ.get("GROQ_API_KEY", "").strip()
+    key = (os.environ.get("GROQ_API_KEY") or getattr(settings, "GROQ_API_KEY", None) or "").strip()
     if not key:
         if not _GROQ_MISSING_WARNED:
             _GROQ_MISSING_WARNED = True
@@ -106,6 +106,8 @@ def _resolve_provider_and_model(model_name: str) -> Tuple[str, str]:
     clean = model_name
     if ":" in model_name:
         provider, clean = model_name.split(":", 1)
+    elif model_name.startswith(("openai/gpt-oss-", "qwen/", "meta-llama/", "llama-")) or model_name == settings.GROQ_FALLBACK_MODEL:
+        provider = "groq"
     if provider in {"gemini", "google"} or (not provider and "gemini" in clean.lower()):
         provider = "google_genai"
     return provider or "google_genai", clean
@@ -299,9 +301,11 @@ def _invoke_groq_once(
     msgs = list(norm_msgs)
     kwargs: Dict[str, Any] = {
         "model": settings.GROQ_FALLBACK_MODEL,
-        "max_tokens": max_tokens or 2048,
+        "max_tokens": max_tokens or 4096,
         "temperature": 0.3,
     }
+    if settings.GROQ_FALLBACK_MODEL.startswith("openai/gpt-oss-"):
+        kwargs["reasoning_effort"] = "low"
     if schema is not None:
         schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
         msgs.append(
@@ -317,7 +321,18 @@ def _invoke_groq_once(
     kwargs["messages"] = msgs
 
     def _call():
-        resp = client.chat.completions.create(**kwargs)
+        try:
+            resp = client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            # Groq reasoning models can return 400 json_validate_failed when thinking hits limit or format;
+            # retry once without response_format and parse JSON via strip_json_text.
+            if "json_validate_failed" in str(exc) and "response_format" in kwargs:
+                logger.warning("Groq json_validate_failed with response_format=json_object; retrying without response_format.")
+                retry_kwargs = dict(kwargs)
+                retry_kwargs.pop("response_format", None)
+                resp = client.chat.completions.create(**retry_kwargs)
+            else:
+                raise
         content = resp.choices[0].message.content if resp.choices else ""
         usage = getattr(resp, "usage", None)
         in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
@@ -368,6 +383,52 @@ def call_llm(
 
     last_err: Optional[Exception] = None
     skip_primary = _CIRCUIT_BREAKER.is_open()
+
+    if not skip_primary:
+        # If primary role is configured to a Groq model, invoke Groq directly for primary
+        if primary_provider == "groq" and primary_client is None:
+            t0 = time.perf_counter()
+            try:
+                raw_text, in_tok, out_tok = _invoke_groq_once(
+                    norm_msgs=norm_msgs,
+                    schema=schema,
+                    max_tokens=max_tokens,
+                    timeout_s=timeout_s,
+                    groq_client=groq_client,
+                )
+                if schema is not None:
+                    parsed = _parse_with_repair(
+                        raw_text,
+                        schema,
+                        lambda err_msg, bad_out: _invoke_groq_once(
+                            norm_msgs=norm_msgs + [
+                                {"role": "assistant", "content": bad_out[:1000]},
+                                {"role": "user", "content": f"Your JSON failed validation: {err_msg}. Return ONLY fixed valid JSON."},
+                            ],
+                            schema=schema,
+                            max_tokens=max_tokens,
+                            timeout_s=timeout_s,
+                            groq_client=groq_client,
+                        )[0],
+                    )
+                    latency_ms = int((time.perf_counter() - t0) * 1000)
+                    log_llm_call_detailed(
+                        run_id=run_id, node=node, provider="groq", model=primary_clean,
+                        latency_ms=latency_ms, input_tokens=in_tok, output_tokens=out_tok,
+                        status="ok", error_class=None, fallback_used=False,
+                    )
+                    return parsed
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                log_llm_call_detailed(
+                    run_id=run_id, node=node, provider="groq", model=primary_clean,
+                    latency_ms=latency_ms, input_tokens=in_tok, output_tokens=out_tok,
+                    status="ok", error_class=None, fallback_used=False,
+                )
+                return raw_text
+            except Exception as exc:
+                last_err = exc
+                logger.warning(f"Primary Groq model {primary_clean} failed at node={node}: {exc}")
+                skip_primary = True
 
     if not skip_primary:
         for attempt in range(3):  # initial + up to 2 retries
