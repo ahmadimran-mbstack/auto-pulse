@@ -2328,6 +2328,7 @@ def execute_pipeline(
                     detector_model=models_dict.get("detector") or models_dict.get("main"),
                     step_callback=step_callback,
                     event_emitter=event_emitter,
+                    run_id=run_id,
                 )
                 merged_state.update(flow_result)
                 last_node = str(flow_result.get("failed_stage") or flow_result.get("status") or "succeeded")
