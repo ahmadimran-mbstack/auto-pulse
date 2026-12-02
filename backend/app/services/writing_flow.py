@@ -393,10 +393,59 @@ def prepare_user_inputs(
     }
 
 
-def _invoke_structured(model: Any, prompt: ChatPromptTemplate, schema: Any, params: Dict[str, Any], tracker: _FlowTracker, step_name: str) -> Any:
+def _invoke_structured(
+    role: str,
+    model: Any,
+    prompt: ChatPromptTemplate,
+    schema: Any,
+    params: Dict[str, Any],
+    tracker: _FlowTracker,
+    step_name: str,
+    run_id: Optional[str] = None,
+    groq_client: Optional[Any] = None,
+) -> Any:
+    from app.services.llm_client import call_llm_prompt
     tracker.record_llm_call(step_name)
-    chain = prompt | model.with_structured_output(schema)
-    return chain.invoke(params)
+    return call_llm_prompt(
+        role=role,
+        prompt=prompt,
+        params=params,
+        schema=schema,
+        node=step_name,
+        run_id=run_id,
+        primary_client=model,
+        groq_client=groq_client,
+    )
+
+
+def _run_node_with_retry(
+    node_name: str,
+    fn: Callable[[], Any],
+    *,
+    run_id: Optional[str],
+    deadline: float,
+) -> Any:
+    """Run a pipeline step with total-run timeout check and 1 node-level retry."""
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"total_run_timeout_exceeded before node={node_name}")
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            # Never retry 400 bad requests or budget exceeded
+            from app.services.quota import RunBudgetExceeded
+            if isinstance(exc, RunBudgetExceeded):
+                raise
+            logger.warning(
+                f"[NODE ERROR] run_id={run_id or 'none'} node={node_name} attempt={attempt + 1}/2 "
+                f"error={type(exc).__name__}: {str(exc)[:300]}"
+            )
+            if attempt == 0:
+                continue
+            raise
+    raise last_exc  # pragma: no cover
 
 
 # =====================================================================
@@ -417,14 +466,24 @@ def run_writing_flow(
     step_callback: Optional[Callable[[str, int, Dict[str, Any]], None]] = None,
     event_emitter: Optional[Any] = None,
     max_llm_calls: int = DEFAULT_MAX_LLM_CALLS,
+    run_id: Optional[str] = None,
+    groq_client: Optional[Any] = None,
+    total_run_timeout_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Execute the complete 6-step writing flow and return a pipeline-compatible state dict."""
-    from app.services.pipeline import create_chat_model
+    from app.services.usage_logger import get_run_llm_telemetry
 
-    _fast = fast_model or create_chat_model(settings.LLM_MODEL_FAST, temperature=0.4)
-    _main = main_model or create_chat_model(settings.LLM_MODEL, temperature=0.5)
-    _drafter = drafter_model or create_chat_model(settings.LLM_MODEL_DRAFTER, temperature=0.7)
-    _detector = detector_model or create_chat_model(settings.LLM_MODEL_DETECTOR, temperature=0.0)
+    _fast = fast_model
+    _main = main_model
+    _drafter = drafter_model
+    _detector = detector_model
+
+    timeout_s = float(
+        total_run_timeout_seconds
+        if total_run_timeout_seconds is not None
+        else getattr(settings, "TOTAL_RUN_TIMEOUT_SECONDS", 120.0)
+    )
+    run_deadline = time.monotonic() + timeout_s
 
     tracker = _FlowTracker(max_llm_calls=min(max_llm_calls, int(getattr(settings, "MAX_LLM_CALLS_PER_RUN", 30))))
     inputs = prepare_user_inputs(profile, user_context, history, topic_hint)
@@ -447,13 +506,18 @@ def run_writing_flow(
                 logger.debug(f"step_callback error at {step}: {exc}")
 
     # -----------------------------------------------------------------
-    # STEP 1: BRIEF (1 LLM call)
+    # STEP 1: BRIEF (1 LLM call, pre-round: round=0 so UI never shows Round 1 Passed)
     # -----------------------------------------------------------------
     _notify("brief", 0)
     if event_emitter:
-        event_emitter.emit_agent_started("finder", "Building a focused post brief.", 1)
+        event_emitter.emit_agent_started("finder", "Building a focused post brief.", 0)
 
-    brief: BriefOutput = _invoke_structured(_fast, BRIEF_PROMPT, BriefOutput, inputs, tracker, "brief")
+    brief: BriefOutput = _run_node_with_retry(
+        "brief",
+        lambda: _invoke_structured("fast", _fast, BRIEF_PROMPT, BriefOutput, inputs, tracker, "brief", run_id=run_id, groq_client=groq_client),
+        run_id=run_id,
+        deadline=run_deadline,
+    )
     # Enforce typed topic lock
     if typed_topic:
         brief.topic = typed_topic
@@ -464,11 +528,11 @@ def run_writing_flow(
         event_emitter.emit_topic_chosen(brief.topic, [brief.proof])
 
     # -----------------------------------------------------------------
-    # STEP 2: HOOK PICK (code + 1 small LLM call)
+    # STEP 2: HOOK PICK (code + 1 small LLM call, pre-round: round=0)
     # -----------------------------------------------------------------
     _notify("hook_pick", 0)
     if event_emitter:
-        event_emitter.emit_agent_started("gtm", "Picking the sharpest opening hook.", 1)
+        event_emitter.emit_agent_started("gtm", "Picking the sharpest opening hook.", 0)
 
     hook_code_issues: Dict[int, List[str]] = {}
     code_notes_lines: List[str] = []
@@ -479,18 +543,26 @@ def run_writing_flow(
         hooks_numbered_lines.append(f"{idx}: {h}")
         code_notes_lines.append(f"{idx}: {'PASS' if not issues else '; '.join(issues)}")
 
-    hook_pick: HookPickOutput = _invoke_structured(
-        _fast,
-        HOOK_PICK_PROMPT,
-        HookPickOutput,
-        {
-            "topic": brief.topic,
-            "one_idea": brief.one_idea,
-            "hooks_numbered": "\n".join(hooks_numbered_lines),
-            "code_notes": "\n".join(code_notes_lines),
-        },
-        tracker,
+    hook_pick: HookPickOutput = _run_node_with_retry(
         "hook_pick",
+        lambda: _invoke_structured(
+            "fast",
+            _fast,
+            HOOK_PICK_PROMPT,
+            HookPickOutput,
+            {
+                "topic": brief.topic,
+                "one_idea": brief.one_idea,
+                "hooks_numbered": "\n".join(hooks_numbered_lines),
+                "code_notes": "\n".join(code_notes_lines),
+            },
+            tracker,
+            "hook_pick",
+            run_id=run_id,
+            groq_client=groq_client,
+        ),
+        run_id=run_id,
+        deadline=run_deadline,
     )
 
     # Combine code eligibility + LLM score
@@ -521,21 +593,29 @@ def run_writing_flow(
         fail_ctx = ""
         if failure_reasons:
             fail_ctx = "PREVIOUS ATTEMPT FAILED THESE CHECKS (fix all of them):\n" + "\n".join(f"- {r}" for r in failure_reasons)
-        return _invoke_structured(
-            _main,
-            OUTLINE_PROMPT,
-            OutlineOutput,
-            {
-                "topic": brief.topic,
-                "reader": brief.reader,
-                "one_idea": brief.one_idea,
-                "proof": brief.proof,
-                "proof_is_example": str(brief.proof_is_example).lower(),
-                "chosen_hook": chosen_hook,
-                "failure_context": fail_ctx,
-            },
-            tracker,
+        return _run_node_with_retry(
             "outline",
+            lambda: _invoke_structured(
+                "main",
+                _main,
+                OUTLINE_PROMPT,
+                OutlineOutput,
+                {
+                    "topic": brief.topic,
+                    "reader": brief.reader,
+                    "one_idea": brief.one_idea,
+                    "proof": brief.proof,
+                    "proof_is_example": str(brief.proof_is_example).lower(),
+                    "chosen_hook": chosen_hook,
+                    "failure_context": fail_ctx,
+                },
+                tracker,
+                "outline",
+                run_id=run_id,
+                groq_client=groq_client,
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
 
     # Helper to run Step 4 (Draft) + Step 5 (Simplify)
@@ -566,40 +646,56 @@ def run_writing_flow(
                 f"Previous draft:\n<<<PREV_DRAFT>>>\n{previous_draft}\n<<<END_PREV_DRAFT>>>"
             )
 
-        draft_out: DraftOutput = _invoke_structured(
-            _drafter,
-            DRAFTER_PROMPT,
-            DraftOutput,
-            {
-                "topic": brief.topic,
-                "reader": brief.reader,
-                "one_idea": brief.one_idea,
-                "proof": brief.proof,
-                "proof_is_example": str(brief.proof_is_example).lower(),
-                "custom_instructions": inputs["custom_instructions"],
-                "outline_text": outline_text,
-                "style_examples": STYLE_EXAMPLES_TEXT,
-                "user_samples_block": user_samples_block,
-                "emoji_instruction": emoji_instruction,
-                "rewrite_instructions": rewrite_instructions,
-            },
-            tracker,
+        draft_out: DraftOutput = _run_node_with_retry(
             f"draft_r{round_num}",
+            lambda: _invoke_structured(
+                "drafter",
+                _drafter,
+                DRAFTER_PROMPT,
+                DraftOutput,
+                {
+                    "topic": brief.topic,
+                    "reader": brief.reader,
+                    "one_idea": brief.one_idea,
+                    "proof": brief.proof,
+                    "proof_is_example": str(brief.proof_is_example).lower(),
+                    "custom_instructions": inputs["custom_instructions"],
+                    "outline_text": outline_text,
+                    "style_examples": STYLE_EXAMPLES_TEXT,
+                    "user_samples_block": user_samples_block,
+                    "emoji_instruction": emoji_instruction,
+                    "rewrite_instructions": rewrite_instructions,
+                },
+                tracker,
+                f"draft_r{round_num}",
+                run_id=run_id,
+                groq_client=groq_client,
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
 
         # STEP 5: SIMPLIFY PASS
         _notify("simplify", round_num)
-        simp_out: SimplifyOutput = _invoke_structured(
-            _fast,
-            SIMPLIFY_PROMPT,
-            SimplifyOutput,
-            {
-                "typed_topic": typed_topic or brief.topic,
-                "post_text": draft_out.post_text,
-                "emoji_instruction": emoji_instruction,
-            },
-            tracker,
+        simp_out: SimplifyOutput = _run_node_with_retry(
             f"simplify_r{round_num}",
+            lambda: _invoke_structured(
+                "fast",
+                _fast,
+                SIMPLIFY_PROMPT,
+                SimplifyOutput,
+                {
+                    "typed_topic": typed_topic or brief.topic,
+                    "post_text": draft_out.post_text,
+                    "emoji_instruction": emoji_instruction,
+                },
+                tracker,
+                f"simplify_r{round_num}",
+                run_id=run_id,
+                groq_client=groq_client,
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
         post_text = simp_out.post_text.strip()
         if no_emojis:
@@ -645,17 +741,25 @@ def run_writing_flow(
         # 6b) LLM per-paragraph check
         paras = split_paragraphs(post_text)
         numbered_paras = "\n\n".join(f"[{i}] {p}" for i, p in enumerate(paras))
-        para_gate: ParagraphGateOutput = _invoke_structured(
-            _fast,
-            PARAGRAPH_GATE_PROMPT,
-            ParagraphGateOutput,
-            {
-                "topic": brief.topic,
-                "one_idea": brief.one_idea,
-                "numbered_paragraphs": numbered_paras,
-            },
-            tracker,
+        para_gate: ParagraphGateOutput = _run_node_with_retry(
             f"gate_para_r{round_num}",
+            lambda: _invoke_structured(
+                "fast",
+                _fast,
+                PARAGRAPH_GATE_PROMPT,
+                ParagraphGateOutput,
+                {
+                    "topic": brief.topic,
+                    "one_idea": brief.one_idea,
+                    "numbered_paragraphs": numbered_paras,
+                },
+                tracker,
+                f"gate_para_r{round_num}",
+                run_id=run_id,
+                groq_client=groq_client,
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
         for pf in para_gate.failing_paragraphs:
             failing_paras.append(pf.paragraph_index)
@@ -664,17 +768,25 @@ def run_writing_flow(
             failures.append(f"Hook is not paid off before the end: {para_gate.hook_payoff_reason or 'answer the opening question'}")
 
         # 6c) LLM claim check
-        claim_res: ClaimCheckOutput = _invoke_structured(
-            _fast,
-            CLAIM_CHECK_PROMPT,
-            ClaimCheckOutput,
-            {
-                "typed_topic": typed_topic or "None",
-                "saved_details": inputs["saved_details_for_claims"],
-                "post_text": post_text,
-            },
-            tracker,
+        claim_res: ClaimCheckOutput = _run_node_with_retry(
             f"gate_claims_r{round_num}",
+            lambda: _invoke_structured(
+                "fast",
+                _fast,
+                CLAIM_CHECK_PROMPT,
+                ClaimCheckOutput,
+                {
+                    "typed_topic": typed_topic or "None",
+                    "saved_details": inputs["saved_details_for_claims"],
+                    "post_text": post_text,
+                },
+                tracker,
+                f"gate_claims_r{round_num}",
+                run_id=run_id,
+                groq_client=groq_client,
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
         if claim_res.unsupported_sentences:
             unsupported_sents = list(claim_res.unsupported_sentences)
@@ -685,17 +797,22 @@ def run_writing_flow(
         if event_emitter:
             event_emitter.emit_agent_started("detector", "Checking writing quality.", round_num + 1)
         tracker.record_llm_call(f"detector_r{round_num}")
-        det_res = evaluate_post(
-            post_text=post_text,
-            sources=[{"title": "Saved user details", "text": inputs["saved_details_for_claims"]}],
-            model=_detector,
-            allow_emojis=not no_emojis,
-            custom_instructions=inputs["custom_instructions"],
-            playbook_rules=inputs["playbook_rules"],
-            business_facts=inputs["business_facts"],
-            topic_hint=typed_topic or None,
-            audience=brief.reader,
-            tone=inputs["tone"],
+        det_res = _run_node_with_retry(
+            f"detector_r{round_num}",
+            lambda: evaluate_post(
+                post_text=post_text,
+                sources=[{"title": "Saved user details", "text": inputs["saved_details_for_claims"]}],
+                model=_detector,
+                allow_emojis=not no_emojis,
+                custom_instructions=inputs["custom_instructions"],
+                playbook_rules=inputs["playbook_rules"],
+                business_facts=inputs["business_facts"],
+                topic_hint=typed_topic or None,
+                audience=brief.reader,
+                tone=inputs["tone"],
+            ),
+            run_id=run_id,
+            deadline=run_deadline,
         )
         ai_score = int(det_res.final_score)
         if event_emitter:
@@ -866,6 +983,7 @@ def run_writing_flow(
         "rounds": rounds_history,
         "counters": {"search_calls": 0, "llm_calls": tracker.llm_calls, "tokens_in": 0, "tokens_out": 0},
     }
+    telemetry = get_run_llm_telemetry()
     internal_trace = {
         "brief": brief.model_dump(),
         "chosen_hook": chosen_hook,
@@ -879,6 +997,8 @@ def run_writing_flow(
         "gate_checked": True,
         "hard_check_fallback": False,
         "failed_hard_checks": [],
+        "used_backup_model": telemetry["used_backup_model"],
+        "llm_calls_detail": telemetry["calls_detail"],
     }
 
     if event_emitter:

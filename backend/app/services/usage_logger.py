@@ -37,6 +37,8 @@ def usage_logging_context(
             "run_id": parsed_run_id,
             "user_id": user_id,
             "kind": kind,
+            "calls_detail": [],
+            "used_backup_model": False,
         }
     )
     try:
@@ -47,6 +49,17 @@ def usage_logging_context(
 
 def get_usage_context() -> Optional[Dict[str, Any]]:
     return _usage_context.get()
+
+
+def get_run_llm_telemetry() -> Dict[str, Any]:
+    """Return per-call detailed logs and backup-model flag for the active run context."""
+    ctx = _usage_context.get()
+    if not ctx:
+        return {"calls_detail": [], "used_backup_model": False}
+    return {
+        "calls_detail": list(ctx.get("calls_detail") or []),
+        "used_backup_model": bool(ctx.get("used_backup_model", False)),
+    }
 
 
 def extract_token_counts(raw_msg: Any) -> Tuple[int, int]:
@@ -109,6 +122,49 @@ def log_llm_call(model_id: str, raw_msg: Any) -> None:
         output_tokens=out_tok,
         cost_micro_usd=cost,
     )
+
+
+def log_llm_call_detailed(
+    *,
+    run_id: Optional[str],
+    node: str,
+    provider: str,
+    model: str,
+    latency_ms: int,
+    input_tokens: int,
+    output_tokens: int,
+    status: str,
+    error_class: Optional[str] = None,
+    fallback_used: bool = False,
+) -> None:
+    """Log every LLM call (success or error) to llm_call_log and in-context telemetry."""
+    model_tag = f"{provider}:{model}"
+    cost = compute_llm_cost_micro_usd(model, input_tokens, output_tokens) if status == "ok" else 0
+    _write_log_row(
+        model=model_tag,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_micro_usd=cost,
+    )
+    ctx = _usage_context.get()
+    if ctx is not None:
+        details = ctx.setdefault("calls_detail", [])
+        details.append(
+            {
+                "run_id": str(run_id or ctx.get("run_id") or ""),
+                "node": node,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "status": status,
+                "error_class": error_class,
+                "fallback_used": fallback_used,
+            }
+        )
+        if fallback_used:
+            ctx["used_backup_model"] = True
 
 
 def log_search_call(provider: str = "tavily", depth: str = "basic") -> None:
