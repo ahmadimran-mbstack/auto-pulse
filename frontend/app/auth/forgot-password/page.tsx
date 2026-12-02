@@ -69,9 +69,11 @@ export default function ForgotPasswordPage() {
           "Failed to send reset code. Please try again.";
         authToast.error(msg, { id: "forgot-password-error" });
       } else {
-        authToast.success("Reset code sent", {
+        // Neon Auth returns success for unknown emails (anti-enumeration) without sending,
+        // so the copy must not claim the email exists.
+        authToast.success("Check your inbox", {
           id: "forgot-password-sent",
-          description: `We sent a verification code to ${cleanEmail}.`,
+          description: `If an account exists for ${cleanEmail}, we sent a code.`,
         });
         // Navigate directly to the reset-password page with email prefilled
         router.push(
@@ -92,7 +94,7 @@ export default function ForgotPasswordPage() {
   return (
     <AuthShell
       title="Reset your password"
-      description="Enter your email and we will send you a link."
+      description="Enter your email and we will send you a verification code."
       footer={
         <p className="text-sm text-muted-foreground text-left font-normal">
           Remember your password?{" "}
