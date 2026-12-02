@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     # Feature flag for auto-generating branded poster images on pipeline posts
     AUTO_IMAGE_ENABLED: bool = False
 
+    # AI image generation settings (OpenAI Images API)
+    AI_IMAGE_ENABLED: bool = False
+    OPENAI_API_KEY: Optional[str] = None
+    OPENAI_IMAGE_MODEL: str = "gpt-image-1"
+    OPENAI_IMAGE_SIZE: str = "1024x1024"
+    OPENAI_IMAGE_QUALITY: str = "medium"
+
     # TEST_LAB_REMOVE: Development-only Test Lab feature flag and allowlist (defaults to False)
     ENABLE_TEST_LAB: bool = Field(
         default=False,

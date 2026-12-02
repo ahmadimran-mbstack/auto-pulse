@@ -8,7 +8,7 @@ import { PostPreview } from "@/app/components/PostPreview";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { Activity, AlertCircle, ArrowLeft, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import type { PublicApprovalData, PublicApprovalState } from "@/types/posts";
 
 interface ApprovePageClientProps {
@@ -24,7 +24,21 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
 
   // Submitting state for the decision action
   const [submittingDecision, setSubmittingDecision] = useState<"approved" | "rejected" | null>(null);
+  const [updatingParagraphIdx, setUpdatingParagraphIdx] = useState<number | null>(null);
+  const [stagedRemoveIdx, setStagedRemoveIdx] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Read optional ?remove=N hint from email without mutating on GET
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawRemove = params.get("remove");
+    if (rawRemove !== null && /^\d+$/.test(rawRemove)) {
+      setStagedRemoveIdx(Number(rawRemove));
+    } else {
+      setStagedRemoveIdx(null);
+    }
+  }, [token]);
 
   // Ref to programmatically move focus to the updated heading on state changes
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -94,6 +108,53 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     };
   }, [token]);
 
+  // Handles paragraph remove/restore via public PATCH endpoint
+  async function handleParagraphToggle(index: number, remove: boolean) {
+    setUpdatingParagraphIdx(index);
+    setActionError(null);
+
+    const apiUrl = env.apiUrl.replace(/\/+$/, "");
+    const url = `${apiUrl}/public/approvals/${encodeURIComponent(token)}/paragraphs`;
+
+    try {
+      const response = await fetch(url, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(remove ? { remove_index: index } : { restore_index: index }),
+      });
+
+      if (response.status === 410) {
+        setState("expired");
+        return;
+      }
+
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(
+          errJson?.detail?.message ||
+            errJson?.error?.message ||
+            "Could not update paragraph."
+        );
+      }
+
+      const updated: PublicApprovalData = await response.json();
+      setData(updated);
+      setState(updated.state);
+      if (stagedRemoveIdx === index) {
+        setStagedRemoveIdx(null);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Network error while updating paragraph.";
+      setActionError(msg);
+    } finally {
+      setUpdatingParagraphIdx(null);
+    }
+  }
+
   // Handles decision submission via public POST endpoint
   async function handleDecision(decision: "approved" | "rejected") {
     setSubmittingDecision(decision);
@@ -101,6 +162,9 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
 
     const apiUrl = env.apiUrl.replace(/\/+$/, "");
     const url = `${apiUrl}/public/approvals/${encodeURIComponent(token)}/decision`;
+    const removedIndices = (data?.paragraphs || [])
+      .filter((p) => p.removed)
+      .map((p) => p.index);
 
     try {
       const response = await fetch(url, {
@@ -109,7 +173,11 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify(
+          decision === "approved" && data?.paragraphs && data.paragraphs.length > 0
+            ? { decision, removed_paragraph_indices: removedIndices }
+            : { decision }
+        ),
       });
 
       if (response.status === 404) {
@@ -344,6 +412,109 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           hashtags={data.hashtags}
           imageAlt={data.topic_title}
         />
+
+        {/* Paragraph removal / restore editor while pending */}
+        {state === "pending" && data.paragraphs && data.paragraphs.length > 1 && (
+          <section
+            aria-label="Edit paragraphs"
+            className="space-y-3 rounded-lg border border-border bg-card p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-body font-medium text-foreground">
+                  Paragraphs ({data.paragraphs.filter((p) => !p.removed).length} of{" "}
+                  {data.paragraphs.length} kept)
+                </h2>
+                <p className="text-caption text-muted-foreground">
+                  Remove any paragraph you do not want published. Live caption: {data.caption.length} chars.
+                </p>
+              </div>
+            </div>
+
+            {stagedRemoveIdx !== null &&
+              data.paragraphs.some((p) => p.index === stagedRemoveIdx && !p.removed) && (
+                <Alert className="border-amber-500/40 bg-amber-500/10">
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-caption">
+                    <span>
+                      Confirm removing paragraph {stagedRemoveIdx + 1}?
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        disabled={
+                          updatingParagraphIdx !== null ||
+                          data.paragraphs.filter((p) => !p.removed).length <= 1
+                        }
+                        onClick={() => handleParagraphToggle(stagedRemoveIdx, true)}
+                      >
+                        Confirm remove
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setStagedRemoveIdx(null)}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  </AlertDescription>
+                </Alert>
+              )}
+
+            <div className="space-y-2">
+              {data.paragraphs.map((para) => {
+                const activeCount = data.paragraphs!.filter((p) => !p.removed).length;
+                const isBusy = updatingParagraphIdx === para.index;
+                const disableRemove = !para.removed && activeCount <= 1;
+                return (
+                  <div
+                    key={para.index}
+                    className={`flex items-start justify-between gap-3 rounded-md border p-3 text-sm ${
+                      para.removed
+                        ? "border-border/60 bg-muted/40 text-muted-foreground"
+                        : stagedRemoveIdx === para.index
+                        ? "border-amber-500/50 bg-background"
+                        : "border-border bg-background"
+                    }`}
+                  >
+                    <p
+                      className={`whitespace-pre-wrap leading-relaxed ${
+                        para.removed ? "line-through opacity-75" : ""
+                      }`}
+                    >
+                      {para.text}
+                    </p>
+                    <Button
+                      type="button"
+                      variant={para.removed ? "outline" : "ghost"}
+                      size="sm"
+                      className="shrink-0"
+                      disabled={updatingParagraphIdx !== null || submittingDecision !== null || disableRemove}
+                      onClick={() => handleParagraphToggle(para.index, para.removed ? false : true)}
+                    >
+                      {isBusy ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : para.removed ? (
+                        <>
+                          <RotateCcw className="size-3.5 mr-1.5" />
+                          Restore
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 className="size-3.5 mr-1.5" />
+                          Remove
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Action buttons */}
         {state === "pending" && (

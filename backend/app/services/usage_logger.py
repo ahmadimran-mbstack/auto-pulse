@@ -9,7 +9,11 @@ import uuid
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from app.core.plans import compute_llm_cost_micro_usd, compute_search_cost_micro_usd
+from app.core.plans import (
+    compute_image_cost_micro_usd,
+    compute_llm_cost_micro_usd,
+    compute_search_cost_micro_usd,
+)
 from app.db.session import SessionLocal
 from app.models.usage import LLMCallLog
 
@@ -122,6 +126,17 @@ def log_search_call(provider: str = "tavily", depth: str = "basic") -> None:
     )
 
 
+def log_image_call(model_id: str = "gpt-image-1") -> None:
+    """Log one AI image generation API call with micro-USD cost."""
+    cost = compute_image_cost_micro_usd(model_id)
+    _write_log_row(
+        model=f"image:{model_id}",
+        input_tokens=0,
+        output_tokens=0,
+        cost_micro_usd=cost,
+    )
+
+
 def aggregate_run_usage(db: Session, run_id: Optional[str]) -> Dict[str, int]:
     """Aggregate llm_calls, search_calls, tokens_in, tokens_out, and cost_micro_usd from llm_call_log."""
     zero = {
@@ -139,8 +154,9 @@ def aggregate_run_usage(db: Session, run_id: Optional[str]) -> Dict[str, int]:
         return zero
 
     is_search = LLMCallLog.model.like("tavily%") | LLMCallLog.model.like("exa%")
+    is_image = LLMCallLog.model.like("image:%")
     stmt = select(
-        func.coalesce(func.sum(case((is_search, 0), else_=1)), 0).label("llm_calls"),
+        func.coalesce(func.sum(case((is_search | is_image, 0), else_=1)), 0).label("llm_calls"),
         func.coalesce(func.sum(case((is_search, 1), else_=0)), 0).label("search_calls"),
         func.coalesce(func.sum(LLMCallLog.input_tokens), 0).label("tokens_in"),
         func.coalesce(func.sum(LLMCallLog.output_tokens), 0).label("tokens_out"),

@@ -1,7 +1,7 @@
 import io
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 import hashlib
@@ -67,10 +67,24 @@ def build_image_etag(image_spec: Dict[str, Any], width: int) -> str:
 
 
 def post_has_image(image_spec: Any) -> bool:
-    """Return True when image_spec describes a renderable poster image."""
+    """Return True when image_spec describes a renderable AI or branded poster image."""
     if not isinstance(image_spec, dict) or not image_spec:
         return False
+    kind = image_spec.get("kind")
+    if kind == "none":
+        return False
+    if kind == "ai_image":
+        return bool(image_spec.get("storage_key"))
     return bool(image_spec.get("headline") or image_spec.get("template_version"))
+
+
+def get_post_image_content_type(image_spec: Any) -> str:
+    """Return MIME content type for a post image."""
+    if isinstance(image_spec, dict):
+        ct = image_spec.get("content_type")
+        if isinstance(ct, str) and ct.startswith("image/"):
+            return ct
+    return "image/png"
 
 
 def build_post_image_spec(
@@ -78,19 +92,37 @@ def build_post_image_spec(
     chosen: Dict[str, Any],
     profile: Any,
     auto_image_enabled: bool,
+    media_format: Optional[str] = None,
+    generated_image: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Build Post.image_spec for either branded-image or text-only posts."""
+    """Build Post.image_spec for text-only, branded-card, or AI-generated image posts."""
     first_comment = draft.get("first_comment") or ""
-    if not auto_image_enabled:
+
+    if media_format == "ai_image" and isinstance(generated_image, dict) and generated_image.get("storage_key"):
+        spec = dict(generated_image)
+        spec["kind"] = "ai_image"
+        if first_comment:
+            spec["first_comment"] = first_comment
+        return spec
+
+    if media_format == "text_only":
         return {"first_comment": first_comment} if first_comment else {}
-    return {
-        "headline": draft.get("image_headline", chosen.get("title", "")),
-        "brand_name": getattr(profile, "brand_name", None) or "AutoPulse",
-        "brand_primary_hex": getattr(profile, "brand_primary_hex", None) or "#0F172A",
-        "brand_accent_hex": getattr(profile, "brand_accent_hex", None) or "#38BDF8",
-        "template_version": "v1",
-        "first_comment": first_comment,
-    }
+
+    if media_format is None and not auto_image_enabled:
+        return {"first_comment": first_comment} if first_comment else {}
+
+    if media_format == "branded_card" or auto_image_enabled:
+        return {
+            "kind": "branded_card",
+            "headline": draft.get("image_headline", chosen.get("title", "")),
+            "brand_name": getattr(profile, "brand_name", None) or "AutoPulse",
+            "brand_primary_hex": getattr(profile, "brand_primary_hex", None) or "#0F172A",
+            "brand_accent_hex": getattr(profile, "brand_accent_hex", None) or "#38BDF8",
+            "template_version": "v1",
+            "first_comment": first_comment,
+        }
+
+    return {"first_comment": first_comment} if first_comment else {}
 
 
 def generate_signed_image_url(post_id: uuid.UUID, expires_in_seconds: int = 7 * 86400) -> str:
@@ -199,8 +231,22 @@ def wrap_text(text_to_wrap: str, font: ImageFont.FreeTypeFont, max_width: int, d
     return lines
 
 
-# Render branded square image from image_spec using preloaded fonts and optional width resizing
+# Render AI-stored or branded square image from image_spec with optional width resizing
 def render_post_image(image_spec: Dict[str, Any], width_target: int = 1200) -> bytes:
+    if isinstance(image_spec, dict) and image_spec.get("kind") == "ai_image" and image_spec.get("storage_key"):
+        from app.services.storage import get_storage_backend
+
+        raw_bytes = get_storage_backend().get(str(image_spec["storage_key"]))
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            if width_target and img.width != width_target:
+                ratio = width_target / float(img.width)
+                new_h = max(1, round(img.height * ratio))
+                resized = img.resize((width_target, new_h), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                resized.save(buf, format="PNG")
+                return buf.getvalue()
+        return raw_bytes
+
     ensure_fonts_exist()
 
     # 1200 x 1200 pixels base canvas

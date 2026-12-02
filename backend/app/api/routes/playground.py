@@ -51,45 +51,20 @@ def _save_playground_draft_post(
     if not caption:
         return None
 
-    chosen = final_state.get("chosen_topic") or {}
-    finder_out = final_state.get("finder_output") or {}
-    sources = final_state.get("sources") or finder_out.get("sources") or []
-    topic_title = (
-        chosen.get("title")
-        or finder_out.get("topic_title")
-        or draft_dict.get("image_headline")
-        or "Playground Draft"
-    )
+    from app.services.post_persistence import persist_generated_post
 
-    post = Post(
+    profile = db.query(Profile).filter(Profile.user_id == user_id).first()
+    post = persist_generated_post(
+        db,
         user_id=user_id,
         run_date=gen_run.run_date if gen_run else datetime.datetime.now(datetime.timezone.utc).date(),
-        status="draft",
+        final_state=final_state,
+        draft=draft_dict,
+        profile=profile,
+        run_id=str(gen_run.id) if gen_run else None,
         approval_source="playground",
-        publish_at=None,
-        topic_title=str(topic_title),
-        topic_label=final_state.get("topic_label") or finder_out.get("topic_label"),
-        topic_url=str(chosen.get("url") or ""),
-        key_facts=final_state.get("key_facts") or finder_out.get("key_facts"),
-        angle=final_state.get("angle") or finder_out.get("angle"),
-        hook_type=final_state.get("hook_type"),
-        hook_style=final_state.get("hook_style") or final_state.get("hook_type"),
-        post_format=final_state.get("post_format"),
-        ai_score=final_state.get("ai_score"),
-        needs_review=bool(final_state.get("needs_review", False)),
-        sources=sources if isinstance(sources, list) else [],
-        caption=caption,
-        hashtags=draft_dict.get("hashtags") if isinstance(draft_dict.get("hashtags"), list) else [],
-        image_spec=(
-            {"headline": draft_dict.get("image_headline") or ""}
-            if settings.AUTO_IMAGE_ENABLED and draft_dict.get("image_headline")
-            else ({"first_comment": draft_dict["first_comment"]} if draft_dict.get("first_comment") else {})
-        ),
-        llm_model=settings.LLM_MODEL,
-        prompt_version=PROMPT_VERSION,
+        commit=False,
     )
-    db.add(post)
-    db.flush()
     if gen_run:
         gen_run.post_id = post.id
     return post

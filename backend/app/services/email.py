@@ -449,23 +449,49 @@ def render_approval_email(
         else ""
     )
 
+    from app.services.paragraphs import split_paragraphs
+
     notice_line = publish_notice or f"This post will publish before {local_deadline} if you approve. If you do not approve before then, it will be skipped and not published."
+
+    paragraphs = split_paragraphs(caption)
+    if len(paragraphs) > 1:
+        plain_paragraphs = "\n\n".join(
+            f"{p_text}\n[Remove paragraph {idx + 1}: {approve_url}?remove={idx}]"
+            for idx, p_text in enumerate(paragraphs)
+        )
+    else:
+        plain_paragraphs = caption
 
     plain_text = (
         f"Hi {display_name},\n\n"
         f"{notice_line}{review_notice_plain}\n\n"
         f"Topic: {topic_title}\n\n"
-        f"Caption:\n{caption}{first_comment_plain}\n\n"
-        f"Review and decide:\n{approve_url}\n\n"
+        f"Caption:\n{plain_paragraphs}{first_comment_plain}\n\n"
+        f"Review, edit and decide:\n{approve_url}\n\n"
         f"---\n"
         f"You received this email because you enabled automated LinkedIn posting on AutoPulse."
     )
 
     escaped_display_name = html.escape(display_name)
     escaped_topic = html.escape(topic_title)
-    escaped_caption = html.escape(caption).replace("\n", "<br />")
     escaped_deadline = html.escape(local_deadline)
     escaped_notice = html.escape(notice_line)
+
+    if len(paragraphs) > 1:
+        para_blocks = []
+        for idx, p_text in enumerate(paragraphs):
+            escaped_p = html.escape(p_text).replace("\n", "<br />")
+            remove_href = f"{approve_url}?remove={idx}"
+            para_blocks.append(
+                f"""<div style="padding: 10px 12px; margin-bottom: 10px; background-color: #0f172a; border: 1px solid #334155; border-radius: 6px;">"""
+                f"""<div style="color: #e2e8f0; font-size: 14px; line-height: 1.6;">{escaped_p}</div>"""
+                f"""<div style="margin-top: 6px; text-align: right;"><a href="{remove_href}" style="color: #94a3b8; font-size: 12px; text-decoration: underline;">Remove paragraph</a></div>"""
+                f"""</div>"""
+            )
+        caption_body_html = "".join(para_blocks)
+    else:
+        escaped_caption = html.escape(caption).replace("\n", "<br />")
+        caption_body_html = f"""<div style="color: #e2e8f0; font-size: 14px; line-height: 1.6;">{escaped_caption}</div>"""
 
     image_block_html = (
         f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n      <img src="{image_url}" alt="Post graphic preview" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n    </div>\n"""
@@ -485,15 +511,15 @@ def render_approval_email(
     <p style="color: #cbd5e1; font-size: 14px; font-weight: 500; margin-bottom: 20px;">{escaped_notice}</p>
     {review_notice_html}
     <div style="background-color: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
-      <div style="font-weight: 600; color: #38bdf8; font-size: 14px; margin-bottom: 8px;">Topic: {escaped_topic}</div>
-      <div style="color: #e2e8f0; font-size: 14px; line-height: 1.6;">{escaped_caption}</div>
+      <div style="font-weight: 600; color: #38bdf8; font-size: 14px; margin-bottom: 10px;">Topic: {escaped_topic}</div>
+      {caption_body_html}
     </div>
     {first_comment_html}{image_block_html}
 
     <p style="color: #cbd5e1; font-size: 14px; font-weight: 500;">Decide before {escaped_deadline}. After that this draft is skipped.</p>
 
     <div style="margin-top: 28px; margin-bottom: 28px; text-align: center;">
-      <a href="{approve_url}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; padding: 14px 28px; font-size: 15px; font-weight: 600; border-radius: 8px;">Review and decide</a>
+      <a href="{approve_url}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; padding: 14px 28px; font-size: 15px; font-weight: 600; border-radius: 8px;">Review, edit &amp; decide</a>
     </div>
 
     <hr style="border: none; border-top: 1px solid #1f2937; margin: 24px 0;" />

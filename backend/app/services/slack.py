@@ -1,4 +1,5 @@
 import datetime
+import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
@@ -17,6 +18,7 @@ SLACK_CHAT_UPDATE_URL = "https://slack.com/api/chat.update"
 SLACK_AUTH_REVOKE_URL = "https://slack.com/api/auth.revoke"
 SLACK_FILES_GET_UPLOAD_URL = "https://slack.com/api/files.getUploadURLExternal"
 SLACK_FILES_COMPLETE_UPLOAD = "https://slack.com/api/files.completeUploadExternal"
+SLACK_VIEWS_OPEN_URL = "https://slack.com/api/views.open"
 
 
 class SlackError(Exception):
@@ -249,14 +251,19 @@ def build_approval_blocks(
     needs_review: bool = False,
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
+    original_caption: Optional[str] = None,
+    removed_paragraph_indices: Optional[List[int]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Builds the Block Kit message layout:
     - Header
-    - Plain_text post caption (truncated at 2900 with dashboard link if needed)
+    - Per-paragraph sections with inline Remove/Restore buttons (for 2..8 paragraphs)
+      or modal fallback button (for >8 paragraphs)
     - Image block (using slack_file or signed_image_url)
     - Action buttons with confirm dialog on Approve
     """
+    from app.services.paragraphs import split_paragraphs
+
     blocks: List[Dict[str, Any]] = [
         {
             "type": "header",
@@ -288,18 +295,62 @@ def build_approval_blocks(
 
     dashboard_url = f"{settings.APP_BASE_URL.rstrip('/')}/posts/{post_id}"
 
-    # Handle text length (max 2900 chars in section plain_text) and guarantee non-empty text
-    safe_caption = (caption or "").strip() or "(No caption provided)"
-    is_truncated = len(safe_caption) > 2900
-    display_caption = safe_caption[:2900] + "..." if is_truncated else safe_caption
+    base_text = (original_caption if original_caption is not None else caption) or ""
+    paragraphs = split_paragraphs(base_text)
+    removed_set = set(removed_paragraph_indices or [])
+    active_count = sum(1 for i in range(len(paragraphs)) if i not in removed_set)
+    is_truncated = False
+    use_modal_fallback = len(paragraphs) > 8
 
-    blocks.append({
-        "type": "section",
-        "text": {
-            "type": "plain_text",
-            "text": display_caption,
-        },
-    })
+    if 1 < len(paragraphs) <= 8:
+        for idx, p_text in enumerate(paragraphs):
+            if idx in removed_set:
+                preview = p_text.replace("\n", " ").strip()
+                if len(preview) > 120:
+                    preview = preview[:117] + "..."
+                blocks.append({
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": f"~Paragraph {idx + 1}: {preview}~ _(removed)_",
+                    },
+                    "accessory": {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Restore", "emoji": True},
+                        "action_id": f"restore_paragraph_{idx}",
+                        "value": f"{post_id}:{idx}",
+                    },
+                })
+            else:
+                display_p = p_text[:2800] + "..." if len(p_text) > 2800 else p_text
+                if len(p_text) > 2800:
+                    is_truncated = True
+                section_block: Dict[str, Any] = {
+                    "type": "section",
+                    "text": {
+                        "type": "plain_text",
+                        "text": display_p,
+                    },
+                }
+                if active_count > 1:
+                    section_block["accessory"] = {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Remove", "emoji": True},
+                        "action_id": f"remove_paragraph_{idx}",
+                        "value": f"{post_id}:{idx}",
+                    }
+                blocks.append(section_block)
+    else:
+        safe_caption = (caption or "").strip() or "(No caption provided)"
+        is_truncated = len(safe_caption) > 2900
+        display_caption = safe_caption[:2900] + "..." if is_truncated else safe_caption
+        blocks.append({
+            "type": "section",
+            "text": {
+                "type": "plain_text",
+                "text": display_caption,
+            },
+        })
 
     if first_comment and first_comment.strip():
         blocks.append({
@@ -339,34 +390,43 @@ def build_approval_blocks(
             "alt_text": "Post image preview",
         })
 
-    # Actions: Approve & Reject buttons
+    action_elements: List[Dict[str, Any]] = [
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Approve", "emoji": True},
+            "style": "primary",
+            "action_id": "approve_post",
+            "value": str(post_id),
+            "confirm": {
+                "title": {"type": "plain_text", "text": "Approve Post?"},
+                "text": {
+                    "type": "plain_text",
+                    "text": "Are you sure you want to approve this post for scheduled publication to LinkedIn?",
+                },
+                "confirm": {"type": "plain_text", "text": "Yes, Approve"},
+                "deny": {"type": "plain_text", "text": "Cancel"},
+            },
+        },
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Reject", "emoji": True},
+            "style": "danger",
+            "action_id": "reject_post",
+            "value": str(post_id),
+        },
+    ]
+    if use_modal_fallback:
+        action_elements.append({
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Edit Paragraphs", "emoji": True},
+            "action_id": "open_paragraph_modal",
+            "value": str(post_id),
+        })
+
+    # Actions: Approve, Reject (& optional Edit Paragraphs) buttons
     blocks.append({
         "type": "actions",
-        "elements": [
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "Approve", "emoji": True},
-                "style": "primary",
-                "action_id": "approve_post",
-                "value": str(post_id),
-                "confirm": {
-                    "title": {"type": "plain_text", "text": "Approve Post?"},
-                    "text": {
-                        "type": "plain_text",
-                        "text": "Are you sure you want to approve this post for scheduled publication to LinkedIn?",
-                    },
-                    "confirm": {"type": "plain_text", "text": "Yes, Approve"},
-                    "deny": {"type": "plain_text", "text": "Cancel"},
-                },
-            },
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "Reject", "emoji": True},
-                "style": "danger",
-                "action_id": "reject_post",
-                "value": str(post_id),
-            },
-        ],
+        "elements": action_elements,
     })
 
     return blocks
@@ -383,6 +443,8 @@ def post_approval_message(
     needs_review: bool = False,
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
+    original_caption: Optional[str] = None,
+    removed_paragraph_indices: Optional[List[int]] = None,
 ) -> Tuple[str, str, str]:
     """
     Posts the approval message to Slack with retries and graceful image fallbacks.
@@ -417,6 +479,8 @@ def post_approval_message(
             needs_review=needs_review,
             first_comment=first_comment,
             publish_notice=publish_notice,
+            original_caption=original_caption,
+            removed_paragraph_indices=removed_paragraph_indices,
         )
         payload = {
             "channel": channel_id,
@@ -640,6 +704,8 @@ def notify_slack_approval(db: Any, post: Any) -> Optional[str]:
                 needs_review=getattr(post, "needs_review", False),
                 first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
                 publish_notice=publish_notice,
+                original_caption=getattr(post, "original_caption", None),
+                removed_paragraph_indices=getattr(post, "removed_paragraph_indices", None),
             )
             db.execute(
                 text(
@@ -718,15 +784,195 @@ def send_ephemeral_response(response_url: Optional[str], text: str) -> None:
         logger.warning(f"Failed to send ephemeral response to Slack: {exc}")
 
 
+def refresh_slack_approval_message(
+    db: Any,
+    post: Any,
+    *,
+    channel_id: Optional[str] = None,
+    message_ts: Optional[str] = None,
+    bot_token: Optional[str] = None,
+) -> bool:
+    """Best-effort update of an existing Slack approval DM after paragraph edits."""
+    try:
+        from app.models.profile import Profile
+        from app.models.slack import SlackApprovalMessage, SlackIntegration
+        from app.core.crypto import decrypt_text
+        from app.services.image import generate_signed_image_url, post_has_image
+
+        target_channel = channel_id
+        target_ts = message_ts
+        if not target_channel or not target_ts:
+            slack_msg = (
+                db.query(SlackApprovalMessage)
+                .filter(
+                    SlackApprovalMessage.post_id == post.id,
+                    SlackApprovalMessage.status == "sent",
+                )
+                .first()
+            )
+            if not slack_msg or not slack_msg.message_ts:
+                return False
+            target_channel = target_channel or slack_msg.channel_id
+            target_ts = target_ts or slack_msg.message_ts
+
+        token = bot_token
+        if not token:
+            integration = (
+                db.query(SlackIntegration)
+                .filter(
+                    SlackIntegration.user_id == post.user_id,
+                    SlackIntegration.status == "connected",
+                )
+                .first()
+            )
+            if not integration or not integration.bot_token_encrypted:
+                return False
+            token = decrypt_text(integration.bot_token_encrypted)
+
+        signed_url = None
+        if post_has_image(getattr(post, "image_spec", None)):
+            try:
+                signed_url = generate_signed_image_url(post.id)
+            except Exception:
+                signed_url = None
+
+        publish_notice = None
+        if getattr(post, "publish_at", None):
+            from app.services.schedule_timeline import compute_post_timeline
+            profile = db.query(Profile).filter(Profile.user_id == post.user_id).first()
+            if profile:
+                tl = compute_post_timeline(
+                    publish_at_utc=post.publish_at,
+                    approval_lead_minutes=getattr(profile, "approval_lead_minutes", 180),
+                    tz_name=profile.timezone,
+                )
+                publish_notice = (
+                    f"This post will publish on *{tl.publish_date_str}* at *{tl.publish_time_str} {tl.timezone} ({tl.timezone_offset})* if you approve. "
+                    f"If you do not approve before then, it will be skipped and not published."
+                )
+
+        blocks = build_approval_blocks(
+            post_id=post.id,
+            caption=post.caption,
+            topic_title=post.topic_title,
+            signed_image_url=signed_url,
+            needs_review=getattr(post, "needs_review", False),
+            first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
+            publish_notice=publish_notice,
+            original_caption=getattr(post, "original_caption", None),
+            removed_paragraph_indices=getattr(post, "removed_paragraph_indices", None),
+        )
+        payload = {
+            "channel": target_channel,
+            "ts": target_ts,
+            "text": f"New post ready for review: {post.topic_title}",
+            "blocks": blocks,
+        }
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(
+                SLACK_CHAT_UPDATE_URL,
+                json=payload,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            )
+            return bool(resp.json().get("ok"))
+    except Exception as exc:
+        logger.debug(f"Slack chat.update refresh failed for post {getattr(post, 'id', None)}: {exc}")
+        return False
+
+
+def open_paragraph_edit_modal(
+    bot_token: str,
+    trigger_id: str,
+    post: Any,
+    channel_id: str,
+    message_ts: str,
+) -> bool:
+    """Open a Slack modal allowing checkbox toggling of paragraphs when >8 exist."""
+    if not bot_token or not trigger_id:
+        return False
+    from app.services.paragraphs import split_paragraphs
+
+    base_text = (getattr(post, "original_caption", None) or post.caption) or ""
+    paragraphs = split_paragraphs(base_text)
+    removed_set = set(getattr(post, "removed_paragraph_indices", None) or [])
+
+    options = []
+    initial_options = []
+    for idx, p_text in enumerate(paragraphs[:25]):
+        label = p_text.replace("\n", " ").strip()
+        if len(label) > 70:
+            label = label[:67] + "..."
+        opt = {
+            "text": {"type": "plain_text", "text": f"{idx + 1}. {label}"[:75]},
+            "value": str(idx),
+        }
+        options.append(opt)
+        if idx not in removed_set:
+            initial_options.append(opt)
+
+    modal_view = {
+        "type": "modal",
+        "callback_id": "edit_paragraphs_modal",
+        "private_metadata": json.dumps({
+            "post_id": str(post.id),
+            "channel_id": channel_id,
+            "message_ts": message_ts,
+        }),
+        "title": {"type": "plain_text", "text": "Edit Paragraphs"},
+        "submit": {"type": "plain_text", "text": "Save"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "paragraphs_block",
+                "label": {"type": "plain_text", "text": "Keep checked paragraphs (leave at least one checked):"},
+                "element": {
+                    "type": "checkboxes",
+                    "action_id": "selected_paragraphs",
+                    "options": options,
+                    "initial_options": initial_options,
+                },
+            }
+        ],
+    }
+
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(
+                SLACK_VIEWS_OPEN_URL,
+                json={"trigger_id": trigger_id, "view": modal_view},
+                headers={"Authorization": f"Bearer {bot_token}", "Content-Type": "application/json"},
+            )
+            return bool(resp.json().get("ok"))
+    except Exception as exc:
+        logger.warning(f"Failed to open Slack paragraph edit modal: {exc}")
+        return False
+
+
+def _parse_paragraph_action(action_id: str, action_value: Any) -> Tuple[Optional[uuid.UUID], Optional[int]]:
+    raw_val = str(action_value or "")
+    if ":" in raw_val:
+        pid_str, idx_str = raw_val.split(":", 1)
+        try:
+            return uuid.UUID(pid_str), int(idx_str)
+        except (ValueError, TypeError):
+            return None, None
+    try:
+        idx = int(action_id.rsplit("_", 1)[-1])
+        return uuid.UUID(raw_val), idx
+    except (ValueError, TypeError):
+        return None, None
+
+
 def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Dict[str, Any]:
     """
     Core transport-agnostic handler for Slack interactive block actions (e.g. button clicks).
-    Processes approve_post and reject_post actions:
+    Processes approve_post, reject_post, remove_paragraph_*, restore_paragraph_*, and open_paragraph_modal:
     1. Extracts action details (user, team, post_id, action_id, response_url).
     2. Enforces rate limits (30 req/min per Slack user ID).
-    3. Verifies authorization: only the connecting Slack user ID for this workspace can decide.
-    4. Invokes centralized decide_approval atomic claim.
-    5. Updates Slack DM message (disables buttons, shows status).
+    3. Verifies authorization: only the connecting Slack user ID for this workspace can act.
+    4. Invokes centralized decide_approval or apply_paragraph_edits.
+    5. Updates Slack DM message in-place.
     6. Sends ephemeral notification if expired, already decided, or unauthorized.
     """
     actions = payload.get("actions") or []
@@ -734,10 +980,15 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         return {"status": "no_actions"}
 
     action = actions[0]
-    action_id = action.get("action_id")
+    action_id = action.get("action_id") or ""
     action_value = action.get("value")
 
-    if action_id not in ("approve_post", "reject_post"):
+    is_remove_para = action_id.startswith("remove_paragraph_")
+    is_restore_para = action_id.startswith("restore_paragraph_")
+    is_open_modal = action_id == "open_paragraph_modal"
+    is_decision = action_id in ("approve_post", "reject_post")
+
+    if not (is_decision or is_remove_para or is_restore_para or is_open_modal):
         return {"status": "ignored", "action_id": action_id}
 
     user_data = payload.get("user") or {}
@@ -750,6 +1001,7 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
     message_data = payload.get("message") or {}
     message_ts = container_data.get("message_ts") or message_data.get("ts")
     response_url = payload.get("response_url")
+    trigger_id = payload.get("trigger_id")
 
     # 1. Enforce rate limiting (30 requests/min per Slack user)
     from app.core.limiter import is_rate_limited
@@ -757,10 +1009,17 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         send_ephemeral_response(response_url, "You are making requests too quickly. Please wait a moment.")
         return {"status": "rate_limited"}
 
-    # 2. Parse post_id
-    try:
-        post_id = uuid.UUID(str(action_value))
-    except (ValueError, TypeError):
+    # 2. Parse post_id (and optional paragraph index)
+    paragraph_idx: Optional[int] = None
+    if is_remove_para or is_restore_para:
+        post_id, paragraph_idx = _parse_paragraph_action(action_id, action_value)
+    else:
+        try:
+            post_id = uuid.UUID(str(action_value))
+        except (ValueError, TypeError):
+            post_id = None
+
+    if post_id is None:
         send_ephemeral_response(response_url, "Invalid post identifier.")
         return {"status": "invalid_post_id"}
 
@@ -773,6 +1032,7 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
 
     try:
         from fastapi import HTTPException
+        from app.models.approval import Approval
         from app.models.slack import SlackApprovalMessage, SlackIntegration
         from app.models.post import Post
         from app.core.crypto import decrypt_text
@@ -818,6 +1078,57 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         if not post:
             send_ephemeral_response(response_url, "Post not found.")
             return {"status": "not_found"}
+
+        # 6b. Paragraph edits / modal open (only allowed while awaiting_approval & unexpired)
+        if is_remove_para or is_restore_para or is_open_modal:
+            approval_rec = db.query(Approval).filter(Approval.post_id == post_id).first()
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            if approval_rec and approval_rec.decision is not None:
+                send_ephemeral_response(response_url, f"This post has already been decided ({approval_rec.decision}).")
+                return {"status": "already_decided", "state": approval_rec.decision}
+            if post.status != "awaiting_approval":
+                send_ephemeral_response(response_url, "This post can no longer be edited.")
+                return {"status": "invalid_state"}
+            if approval_rec and approval_rec.expires_at <= now_utc:
+                send_ephemeral_response(response_url, "The approval deadline for this post has expired.")
+                return {"status": "expired"}
+
+            if is_open_modal:
+                if integration.bot_token_encrypted and trigger_id:
+                    bot_token = decrypt_text(integration.bot_token_encrypted)
+                    open_paragraph_edit_modal(bot_token, str(trigger_id), post, target_channel, target_message_ts or "")
+                return {"status": "modal_opened"}
+
+            from app.services.paragraphs import apply_paragraph_edits
+
+            try:
+                apply_paragraph_edits(
+                    db,
+                    post,
+                    remove_index=paragraph_idx if is_remove_para else None,
+                    restore_index=paragraph_idx if is_restore_para else None,
+                    channel="slack",
+                )
+                db.commit()
+                db.refresh(post)
+            except ValueError as val_err:
+                db.rollback()
+                send_ephemeral_response(response_url, str(val_err))
+                return {"status": "invalid_paragraph_edit", "detail": str(val_err)}
+
+            if integration.bot_token_encrypted and target_message_ts:
+                bot_token = decrypt_text(integration.bot_token_encrypted)
+                refresh_slack_approval_message(
+                    db,
+                    post,
+                    channel_id=target_channel,
+                    message_ts=target_message_ts,
+                    bot_token=bot_token,
+                )
+
+            verb = "Removed" if is_remove_para else "Restored"
+            send_ephemeral_response(response_url, f"{verb} paragraph {(paragraph_idx or 0) + 1}.")
+            return {"status": "ok", "action": action_id, "removed_paragraph_indices": post.removed_paragraph_indices}
 
         decision = "approved" if action_id == "approve_post" else "rejected"
 
@@ -879,6 +1190,95 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         send_ephemeral_response(response_url, f"Post successfully {action_label}.")
         return {"status": "ok", "decision": decision}
 
+    finally:
+        if created_session and db is not None:
+            db.close()
+
+
+def handle_view_submission(payload: Dict[str, Any], db: Optional[Any] = None) -> Dict[str, Any]:
+    """Handle Slack modal submission for editing paragraphs when post has >8 paragraphs."""
+    view = payload.get("view") or {}
+    if view.get("callback_id") != "edit_paragraphs_modal":
+        return {"status": "ignored"}
+
+    try:
+        meta = json.loads(view.get("private_metadata") or "{}")
+        post_id = uuid.UUID(str(meta.get("post_id")))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return {"status": "invalid_metadata"}
+
+    channel_id = meta.get("channel_id")
+    message_ts = meta.get("message_ts")
+    user_data = payload.get("user") or {}
+    slack_user_id = user_data.get("id")
+    team_id = (payload.get("team") or {}).get("id")
+
+    created_session = False
+    if db is None:
+        from app.db.session import SessionLocal
+        db = SessionLocal()
+        created_session = True
+
+    try:
+        from app.core.crypto import decrypt_text
+        from app.models.approval import Approval
+        from app.models.post import Post
+        from app.models.slack import SlackApprovalMessage, SlackIntegration
+        from app.services.paragraphs import apply_paragraph_edits, split_paragraphs
+
+        slack_msg = db.query(SlackApprovalMessage).filter(
+            SlackApprovalMessage.post_id == post_id
+        ).first()
+        if not slack_msg:
+            return {"status": "not_found"}
+
+        integration = db.query(SlackIntegration).filter(
+            SlackIntegration.user_id == slack_msg.user_id
+        ).first()
+        if (
+            not integration
+            or integration.status != "connected"
+            or (team_id and integration.team_id != team_id)
+            or (slack_user_id and integration.slack_user_id != slack_user_id)
+        ):
+            return {"status": "unauthorized"}
+
+        post = db.query(Post).filter(
+            Post.id == post_id,
+            Post.user_id == slack_msg.user_id,
+        ).first()
+        approval_rec = db.query(Approval).filter(Approval.post_id == post_id).first()
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        if not post or post.status != "awaiting_approval":
+            return {"status": "invalid_state"}
+        if approval_rec and (approval_rec.decision is not None or approval_rec.expires_at <= now_utc):
+            return {"status": "closed"}
+
+        state_values = (view.get("state") or {}).get("values") or {}
+        selected_opts = ((state_values.get("paragraphs_block") or {}).get("selected_paragraphs") or {}).get("selected_options") or []
+        kept_indices = {int(opt["value"]) for opt in selected_opts if "value" in opt}
+
+        base_text = (getattr(post, "original_caption", None) or post.caption) or ""
+        total = len(split_paragraphs(base_text))
+        removed_indices = [i for i in range(total) if i not in kept_indices]
+
+        apply_paragraph_edits(db, post, removed_indices=removed_indices, channel="slack")
+        db.commit()
+        db.refresh(post)
+
+        if integration.bot_token_encrypted:
+            bot_token = decrypt_text(integration.bot_token_encrypted)
+            refresh_slack_approval_message(
+                db,
+                post,
+                channel_id=channel_id or slack_msg.channel_id,
+                message_ts=message_ts or slack_msg.message_ts,
+                bot_token=bot_token,
+            )
+        return {"status": "ok", "removed_paragraph_indices": post.removed_paragraph_indices}
+    except ValueError as val_err:
+        db.rollback()
+        return {"status": "invalid_paragraph_edit", "detail": str(val_err)}
     finally:
         if created_session and db is not None:
             db.close()

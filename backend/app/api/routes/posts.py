@@ -172,6 +172,7 @@ def list_posts(
                 hook_type=p.hook_type,
                 hook_style=getattr(p, "hook_style", None) or p.hook_type,
                 post_format=p.post_format,
+                media_format=getattr(p, "media_format", None) or "text_only",
                 ai_score=p.ai_score,
                 needs_review=p.needs_review,
                 topic=p.topic_title,
@@ -277,6 +278,7 @@ def get_post(
         hook_type=p.hook_type,
         hook_style=getattr(p, "hook_style", None) or p.hook_type,
         post_format=p.post_format,
+        media_format=getattr(p, "media_format", None) or "text_only",
         ai_score=p.ai_score,
         needs_review=p.needs_review,
         topic=p.topic_label or p.topic_title,
@@ -297,7 +299,7 @@ def delete_post(
         text(
             "DELETE FROM posts "
             "WHERE id = :id AND user_id = :user_id AND status NOT IN ('publishing') "
-            "RETURNING id, status"
+            "RETURNING id, status, image_spec"
         ),
         {"id": post_id, "user_id": user.id},
     ).fetchone()
@@ -324,12 +326,23 @@ def delete_post(
     db.execute(text("DELETE FROM approvals WHERE post_id = :id"), {"id": post_id})
     db.execute(text("DELETE FROM post_publications WHERE post_id = :id"), {"id": post_id})
     db.execute(text("DELETE FROM slack_approval_messages WHERE post_id = :id"), {"id": post_id})
+    db.execute(text("DELETE FROM post_feedback_events WHERE post_id = :id"), {"id": post_id})
+    db.execute(text("UPDATE format_decision_logs SET post_id = NULL WHERE post_id = :id"), {"id": post_id})
     db.execute(text("UPDATE generation_runs SET post_id = NULL WHERE post_id = :id"), {"id": post_id})
     try:
         db.execute(text("UPDATE test_lab_runs SET post_id = NULL WHERE post_id = :id"), {"id": post_id})
     except Exception:
         pass
     db.commit()
+
+    # Best-effort object storage cleanup for AI-generated post image
+    img_spec = getattr(deleted_row, "image_spec", None)
+    if isinstance(img_spec, dict) and img_spec.get("storage_key"):
+        try:
+            from app.services.storage import get_storage_backend
+            get_storage_backend().delete(str(img_spec["storage_key"]))
+        except Exception as storage_exc:
+            logger.warning(f"Best-effort image storage delete failed for post {post_id}: {storage_exc}")
 
     from app.services.analytics import invalidate_analytics_cache
     invalidate_analytics_cache(str(user.id))
@@ -800,53 +813,22 @@ def generate_draft_now(
             },
         )
 
-    chosen = final_state.get("chosen", {})
+    from app.services.post_persistence import persist_generated_post
+
     draft = final_state.get("draft", {})
-    candidates = final_state.get("candidates", [])
-
-    sources_list = [
-        {
-            "title": c.get("title"),
-            "url": c.get("url"),
-            "published_at": c.get("published_at"),
-        }
-        for c in candidates[:5]
-    ]
-
-    image_spec = build_post_image_spec(
-        draft=draft,
-        chosen=chosen,
-        profile=profile,
-        auto_image_enabled=settings.AUTO_IMAGE_ENABLED,
-    )
-
     publish_at = compute_publish_at(today_local, profile.post_time, profile.timezone)
 
-    post = Post(
+    post = persist_generated_post(
+        db,
         user_id=user.id,
         run_date=today_local,
-        status="draft",
+        final_state=final_state,
+        draft=draft,
+        profile=profile,
+        run_id=str(run.id),
         publish_at=publish_at,
-        topic_title=chosen.get("title") or "Industry Update",
-        topic_label=final_state.get("topic_label") or (final_state.get("finder_output") or {}).get("topic_label"),
-        topic_url=chosen.get("url") or "",
-        key_facts=final_state.get("key_facts") or (final_state.get("finder_output") or {}).get("key_facts"),
-        angle=final_state.get("angle"),
-        hook_type=final_state.get("hook_type"),
-        hook_style=final_state.get("hook_style") or final_state.get("hook_type"),
-        post_format=final_state.get("post_format"),
-        ai_score=final_state.get("ai_score"),
-        needs_review=final_state.get("needs_review", False),
-        sources=sources_list,
-        caption=draft.get("post_text", ""),
-        hashtags=draft.get("hashtags", []),
-        image_spec=image_spec,
-        llm_model=settings.LLM_MODEL,
-        prompt_version=PROMPT_VERSION,
+        commit=True,
     )
-    db.add(post)
-    db.commit()
-    db.refresh(post)
 
     run.status = "succeeded"
     run.post_id = post.id
@@ -878,6 +860,7 @@ def generate_draft_now(
         hook_type=post.hook_type,
         hook_style=post.hook_style or post.hook_type,
         post_format=post.post_format,
+        media_format=getattr(post, "media_format", None) or "text_only",
         ai_score=post.ai_score,
         needs_review=post.needs_review,
         has_image=post_has_image(post.image_spec),

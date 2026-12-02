@@ -128,6 +128,12 @@ class PipelineState(TypedDict, total=False):
     hook_id: Optional[str]
     hook_text: Optional[str]
     post_format: Optional[str]
+    media_format: Optional[str]
+    format_decision: Optional[Dict[str, Any]]
+    format_decision_id: Optional[str]
+    generated_image: Optional[Dict[str, Any]]
+    image_fallback_reason: Optional[str]
+    feedback_stats: Optional[Dict[str, Any]]
     why_now: Optional[str]
 
     # Multi-topic and Smart Loop
@@ -757,6 +763,62 @@ def build_graph(
         )
         seconds["retrieve"] = round(time.perf_counter() - start_t, 3)
         return {"retrieved_context": retrieved, "seconds_per_node": seconds}
+
+    def decide_format_node(state: PipelineState) -> Dict[str, Any]:
+        import os
+        from dataclasses import asdict
+        from app.services.format_selector import (
+            decide_post_and_media_format,
+            load_user_feedback_stats,
+        )
+
+        _notify_step("decide_format", state.get("round", 0), state)
+        start_t = time.perf_counter()
+        seconds = dict(state.get("seconds_per_node", {}))
+
+        finder_dict = dict(state.get("finder_output") or {})
+        chosen = state.get("chosen") or {}
+        topic_label = state.get("topic_label") or finder_dict.get("topic_label") or chosen.get("title") or ""
+        angle = state.get("angle") or finder_dict.get("angle") or ""
+        key_facts = state.get("key_facts") or finder_dict.get("key_facts") or []
+        suggested_format = state.get("post_format") or finder_dict.get("post_format")
+        user_id = state.get("user_id") or ""
+
+        feedback_stats = state.get("feedback_stats")
+        if feedback_stats is None and user_id and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from app.db.session import SessionLocal
+                with SessionLocal() as db:
+                    feedback_stats = load_user_feedback_stats(db, user_id)
+            except Exception as exc:
+                logger.warning(f"Skipping feedback stats DB load in decide_format: {exc}")
+
+        decision = decide_post_and_media_format(
+            user_id=user_id,
+            topic_label=topic_label,
+            angle=angle,
+            key_facts=key_facts,
+            post_type=state.get("post_type") or "technical_explainer",
+            finder_suggested_format=suggested_format,
+            history=state.get("history") or [],
+            auto_image_enabled=bool(settings.AUTO_IMAGE_ENABLED),
+            ai_image_enabled=bool(settings.AI_IMAGE_ENABLED),
+            openai_api_key_present=bool((settings.OPENAI_API_KEY or "").strip()),
+            feedback_stats=feedback_stats,
+            is_manual=bool(state.get("is_manual", False)),
+        )
+
+        if finder_dict:
+            finder_dict["post_format"] = decision.post_format
+
+        seconds["decide_format"] = round(time.perf_counter() - start_t, 3)
+        return {
+            "post_format": decision.post_format,
+            "media_format": decision.media_format,
+            "format_decision": asdict(decision),
+            "finder_output": finder_dict or state.get("finder_output"),
+            "seconds_per_node": seconds,
+        }
 
     def gtm_brief_node(state: PipelineState) -> Dict[str, Any]:
         _notify_step("gtm_brief", state.get("round", 0), state)
@@ -1421,15 +1483,46 @@ def build_graph(
             }
 
         final_draft = dict(best_clean_draft)
-        if settings.AUTO_IMAGE_ENABLED:
+        chosen_media_format = state.get("media_format") or (
+            "branded_card" if settings.AUTO_IMAGE_ENABLED else "text_only"
+        )
+        effective_media_format = chosen_media_format
+        generated_image: Optional[Dict[str, Any]] = None
+        image_fallback_reason: Optional[str] = None
+
+        if effective_media_format == "ai_image":
+            try:
+                from app.services.image_generator import generate_and_store_ai_image
+
+                generated_image = generate_and_store_ai_image(
+                    user_id=state.get("user_id") or "",
+                    post_text=final_draft.get("post_text", ""),
+                    topic_label=topic_label,
+                    angle=state.get("angle") or "",
+                    profile=state.get("profile"),
+                )
+            except Exception as img_exc:
+                image_fallback_reason = str(img_exc)[:200]
+                logger.warning(f"AI image generation failed; falling back cleanly: {image_fallback_reason}")
+                effective_media_format = "branded_card" if settings.AUTO_IMAGE_ENABLED else "text_only"
+
+        if effective_media_format == "branded_card":
             if not final_draft.get("image_headline"):
                 from app.services.checks import generate_companion_image_headline
                 final_draft["image_headline"] = generate_companion_image_headline(
                     post_text=final_draft.get("post_text", ""),
                     model=_fast_model,
                 )
-        else:
+        elif effective_media_format == "text_only":
             final_draft.pop("image_headline", None)
+
+        format_decision_data = dict(state.get("format_decision") or {})
+        if format_decision_data:
+            format_decision_data["chosen_media_format_final"] = effective_media_format
+            if image_fallback_reason:
+                format_decision_data["fallback_reason"] = image_fallback_reason
+        internal_trace["format_decision"] = format_decision_data or None
+        internal_trace["image_fallback_reason"] = image_fallback_reason
 
         seconds["post_loop"] = round(time.perf_counter() - start_t, 3)
 
@@ -1443,6 +1536,8 @@ def build_graph(
             "topic_title": topic_title,
             "topic_label": topic_label,
             "key_facts": key_facts,
+            "post_format": state.get("post_format"),
+            "media_format": effective_media_format,
             "gtm_brief": gtm_brief,
             "rounds": state.get("rounds_history", []),
             "timings": seconds,
@@ -1458,6 +1553,10 @@ def build_graph(
             "ai_score": best_clean_slop,
             "final_score": best_clean_slop,
             "needs_review": False,
+            "media_format": effective_media_format,
+            "format_decision": format_decision_data or state.get("format_decision"),
+            "generated_image": generated_image,
+            "image_fallback_reason": image_fallback_reason,
             "agent_trace": agent_trace,
             "internal_trace": internal_trace,
             "current_step": "succeeded",
@@ -1612,6 +1711,7 @@ def build_graph(
         return workflow.compile()
 
     workflow.add_node("retrieve", _wrap_node("retrieve", retrieve_node), retry_policy=transient_retry)
+    workflow.add_node("decide_format", _wrap_node("decide_format", decide_format_node))
     workflow.add_node("gtm_brief", _wrap_node("gtm_brief", gtm_brief_node), retry_policy=transient_retry)
     workflow.add_node("drafter", _wrap_node("drafter", drafter_node), retry_policy=transient_retry)
     workflow.add_node("check", _wrap_node("check", check_node))
@@ -1642,7 +1742,8 @@ def build_graph(
     workflow.add_conditional_edges("plan", route_after_node("search"), ["search", END])
     workflow.add_conditional_edges("search", route_after_node("finder"), ["finder", END])
     workflow.add_conditional_edges("finder", route_after_node("retrieve"), ["retrieve", END])
-    workflow.add_conditional_edges("retrieve", route_after_node("gtm_brief"), ["gtm_brief", END])
+    workflow.add_conditional_edges("retrieve", route_after_node("decide_format"), ["decide_format", END])
+    workflow.add_conditional_edges("decide_format", route_after_node("gtm_brief"), ["gtm_brief", END])
     workflow.add_conditional_edges("gtm_brief", route_after_node("drafter"), ["drafter", END])
     workflow.add_conditional_edges("drafter", route_after_node("detector"), ["detector", END])
     workflow.add_conditional_edges("detector", route_after_node("check"), ["check", END])
@@ -1675,6 +1776,7 @@ def _emit_events_for_node(
         topic_label = update.get("topic_label") or state.get("topic_label") or "Selected topic"
         key_facts = update.get("key_facts") or []
         emitter.emit_topic_chosen(topic_label, key_facts)
+    elif node_name == "decide_format":
         emitter.emit_agent_started("gtm", "Choosing the opening style and structure.", round_num)
     elif node_name == "gtm_brief":
         hook_style = update.get("hook_style") or "observation"
@@ -1809,6 +1911,7 @@ def execute_pipeline(
     event_emitter: Optional[Any] = None,
     use_customization: bool = True,
     entry_point: Optional[str] = None,
+    feedback_stats: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Single unified entrypoint for both daily content generation runs and playground runs."""
     import uuid
@@ -1909,6 +2012,7 @@ def execute_pipeline(
         "customization": customization_dict,
         "policy": policy_dict,
         "retrieved_context": None,
+        "feedback_stats": feedback_stats,
         "best_score": 999,
     }
 

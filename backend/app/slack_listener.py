@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import settings
-from app.services.slack import handle_block_action
+from app.services.slack import handle_block_action, handle_view_submission
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,13 +49,19 @@ def create_socket_mode_client():
             sm_client.send_socket_mode_response(ack_response)
 
             payload = req.payload or {}
-            # 2. Dispatch block actions to the core handler
+            # 2. Dispatch block actions and modal submissions to the core handler
             if payload.get("type") == "block_actions":
                 try:
                     result = handle_block_action(payload)
                     logger.info(f"Processed Slack block action: status={result.get('status')}")
                 except Exception as exc:
                     logger.error(f"Error processing Slack block action: {exc}")
+            elif payload.get("type") == "view_submission":
+                try:
+                    result = handle_view_submission(payload)
+                    logger.info(f"Processed Slack view submission: status={result.get('status')}")
+                except Exception as exc:
+                    logger.error(f"Error processing Slack view submission: {exc}")
 
     client.socket_mode_request_listeners.append(process_socket_mode_request)
     return client
