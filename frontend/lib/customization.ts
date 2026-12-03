@@ -274,7 +274,7 @@ export async function updateBrandDetails(payload: {
 
 export async function uploadBrandLogo(file: File): Promise<BrandKitDetails> {
   const token = await getFreshToken();
-  const base = env.NEXT_PUBLIC_API_BASE_URL.replace(/\/$/, "");
+  const base = env.apiUrl.replace(/\/$/, "");
   const formData = new FormData();
   formData.append("file", file);
   const res = await fetch(`${base}/customization/brand/logo`, {
@@ -287,7 +287,7 @@ export async function uploadBrandLogo(file: File): Promise<BrandKitDetails> {
     try {
       const err = await res.json();
       msg = err?.detail?.message || err?.detail || msg;
-    } catch {}
+    } catch { }
     throw new Error(msg);
   }
   return res.json();
@@ -301,7 +301,7 @@ export async function deleteBrandLogo(): Promise<BrandKitDetails> {
 
 export async function fetchBrandLogoBlobUrl(): Promise<string | null> {
   const token = await getFreshToken();
-  const base = env.NEXT_PUBLIC_API_BASE_URL.replace(/\/$/, "");
+  const base = env.apiUrl.replace(/\/$/, "");
   const res = await fetch(`${base}/customization/brand/logo`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
