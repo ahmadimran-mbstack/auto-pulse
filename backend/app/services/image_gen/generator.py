@@ -8,6 +8,8 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
+from app.services.image_gen.brand_kit import get_brand_kit
+from app.services.image_gen.composer import compose_post_image
 from app.services.image_gen.config import (
     BUDGET_CAP_USD,
     GENERATED_IMAGES_DIR,
@@ -20,6 +22,7 @@ from app.services.image_gen.config import (
     get_openai_api_key,
     is_image_live,
 )
+from app.services.image_gen.content_extractor import extract_image_content, headline_only_fallback
 from app.services.image_gen.fallback_card import draw_fallback_card
 from app.services.image_gen.ledger import (
     calculate_cost_usd,
@@ -32,11 +35,15 @@ from app.services.image_gen.overlay import (
     apply_footer_overlay,
     post_mentions_business,
     run_free_image_checks,
+    run_illustration_checks,
 )
 from app.services.image_gen.prompt_builder import (
+    build_illustration_prompt,
     build_image_prompt,
+    compute_illustration_cache_key,
     compute_prompt_cache_key,
     get_cached_prompt_image,
+    hex_to_color_name,
     is_post_too_vague,
     save_cached_prompt_image,
 )
@@ -71,6 +78,23 @@ def generate_post_image(
     size = IMAGE_SIZE
     brand = brand_details or {}
     safe_post = re.sub(r"[^a-zA-Z0-9_-]", "_", str(post_id or "img"))[:48]
+
+    if template == "brand_layout":
+        return _generate_brand_layout_image(
+            post_text=post_text,
+            user_id=user_id,
+            post_id=post_id,
+            brand_details=brand_details,
+            headline=headline,
+            db=db,
+            budget_cap_usd=budget_cap_usd,
+            per_user_monthly_cap_usd=per_user_monthly_cap_usd,
+            max_attempts=max_attempts,
+            max_regenerates_per_post=max_regenerates_per_post,
+            text_model=text_model,
+            openai_client=openai_client,
+            regenerate=regenerate,
+        )
 
     def _return_fallback(
         reason: str,
@@ -364,4 +388,283 @@ def generate_post_image(
         attempts=max_attempts,
         is_mock=False,
         log_event=False,
+    )
+
+
+def _generate_brand_layout_image(
+    post_text: str,
+    user_id: str,
+    post_id: str,
+    brand_details: Optional[Dict[str, Any]] = None,
+    headline: Optional[str] = None,
+    db: Optional[Session] = None,
+    budget_cap_usd: float = BUDGET_CAP_USD,
+    per_user_monthly_cap_usd: float = PER_USER_MONTHLY_CAP_USD,
+    max_attempts: int = MAX_ATTEMPTS,
+    max_regenerates_per_post: int = MAX_REGENERATES_PER_POST,
+    text_model: Optional[Any] = None,
+    openai_client: Optional[Any] = None,
+    regenerate: bool = False,
+) -> Dict[str, Any]:
+    """Parts 1-4 unified pipeline: brand_kit -> content_extractor -> 3D illustration -> Pillow composer."""
+    model = IMAGE_MODEL
+    quality = IMAGE_QUALITY
+    size = IMAGE_SIZE
+    safe_post = re.sub(r"[^a-zA-Z0-9_-]", "_", str(post_id or "img"))[:48]
+
+    brand_kit = get_brand_kit(user_id, db=db) if brand_details is None else dict(brand_details)
+    brand_kit.setdefault("user_id", user_id)
+    brand_kit.setdefault("post_id", post_id)
+    brand_warning = brand_kit.get("brand_warning")
+
+    def _compose_and_return(
+        content: Dict[str, Any],
+        ill_path: Optional[str],
+        status_val: str,
+        reason: Optional[str],
+        cost_usd: float,
+        attempts: int,
+        is_mock: bool,
+        used_fallback_layout: bool,
+        log_event: bool = True,
+    ) -> Dict[str, Any]:
+        GENERATED_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = GENERATED_IMAGES_DIR / f"{'mock' if is_mock else 'live'}_{safe_post}.png"
+        compose_post_image(content=content, brand_kit=brand_kit, illustration_path=ill_path, output_path=out_path)
+        log_reason = f"used_fallback_layout:{reason}" if (used_fallback_layout and reason) else ("used_fallback_layout" if used_fallback_layout else reason)
+        if log_event:
+            log_image_event(
+                {
+                    "user_id": user_id,
+                    "post_id": post_id,
+                    "model": model,
+                    "quality": quality,
+                    "size": size,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cost_usd": cost_usd,
+                    "attempt": attempts,
+                    "status": status_val,
+                    "failure_reason": log_reason,
+                    "is_mock": is_mock,
+                    "used_fallback_card": False,
+                },
+                db=db,
+            )
+        return {
+            "status": status_val,
+            "image_path": str(out_path),
+            "cost_usd": round(cost_usd, 6),
+            "attempts": attempts,
+            "failure_reason": reason,
+            "used_fallback_card": False,
+            "used_fallback_layout": used_fallback_layout,
+            "brand_warning": brand_warning,
+            "content": content,
+        }
+
+    # 1. Mock mode (default): zero AI calls, compose layout (b) or (c)
+    if not is_image_live():
+        content = headline_only_fallback(post_text)
+        return _compose_and_return(
+            content=content,
+            ill_path=None,
+            status_val="fallback_layout",
+            reason="mock_mode",
+            cost_usd=0.0,
+            attempts=1,
+            is_mock=True,
+            used_fallback_layout=True,
+        )
+
+    # 2. Extract structured content (1 cheap call_llm_prompt + at most 1 repair retry)
+    content = extract_image_content(
+        post_text=post_text,
+        brand_name=str(brand_kit.get("brand_name") or ""),
+        text_model=text_model,
+    )
+
+    # 3. Budget guard BEFORE any OpenAI image call
+    if get_total_live_spend(db=db) >= budget_cap_usd or get_user_month_spend(user_id=user_id, db=db) >= per_user_monthly_cap_usd:
+        return _compose_and_return(
+            content=content,
+            ill_path=None,
+            status_val="fallback_layout",
+            reason="budget_blocked",
+            cost_usd=0.0,
+            attempts=1,
+            is_mock=False,
+            used_fallback_layout=True,
+        )
+
+    # 4. Regenerate cap per post
+    existing_gens = get_post_live_generation_count(post_id=post_id, db=db)
+    last_out_path = GENERATED_IMAGES_DIR / f"live_{safe_post}.png"
+    if existing_gens >= (1 + max_regenerates_per_post) and last_out_path.exists():
+        return {
+            "status": "ok",
+            "image_path": str(last_out_path),
+            "cost_usd": 0.0,
+            "attempts": 0,
+            "failure_reason": "max_regenerates_reached",
+            "used_fallback_card": False,
+            "used_fallback_layout": False,
+            "brand_warning": brand_warning,
+            "content": content,
+        }
+
+    subject = str(content.get("illustration_subject") or "").strip()
+    if not subject or content.get("used_headline_only_fallback"):
+        return _compose_and_return(
+            content=content,
+            ill_path=None,
+            status_val="fallback_layout",
+            reason="content_fallback_layout_c",
+            cost_usd=0.0,
+            attempts=1,
+            is_mock=False,
+            used_fallback_layout=True,
+        )
+
+    # 5. Cache check by hash of (subject, color_name, model, quality, size)
+    primary_hex = str(brand_kit.get("primary") or "#2F80FF")
+    color_name = hex_to_color_name(primary_hex)
+    cache_key = compute_illustration_cache_key(subject, color_name, model, quality, size)
+    cached_ill = get_cached_prompt_image(cache_key)
+    if cached_ill and not regenerate:
+        ok, _ = run_illustration_checks(cached_ill, expected_size=1024)
+        if ok:
+            return _compose_and_return(
+                content=content,
+                ill_path=cached_ill,
+                status_val="ok",
+                reason="cache_hit",
+                cost_usd=0.0,
+                attempts=1,
+                is_mock=False,
+                used_fallback_layout=False,
+            )
+
+    # 6. Live OpenAI illustration call (max 2 attempts)
+    client = openai_client
+    if client is None:
+        api_key = get_openai_api_key()
+        if not api_key:
+            return _compose_and_return(
+                content=content,
+                ill_path=None,
+                status_val="fallback_layout",
+                reason="missing_openai_api_key",
+                cost_usd=0.0,
+                attempts=1,
+                is_mock=False,
+                used_fallback_layout=True,
+            )
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key)
+
+    ill_prompt = build_illustration_prompt(subject, primary_hex)
+    total_cost_spent = 0.0
+    last_reason = "unknown_error"
+
+    for attempt in range(1, max_attempts + 1):
+        if (get_total_live_spend(db=db) + total_cost_spent) >= budget_cap_usd or (
+            get_user_month_spend(user_id=user_id, db=db) + total_cost_spent
+        ) >= per_user_monthly_cap_usd:
+            return _compose_and_return(
+                content=content,
+                ill_path=None,
+                status_val="fallback_layout",
+                reason="budget_blocked",
+                cost_usd=total_cost_spent,
+                attempts=attempt,
+                is_mock=False,
+                used_fallback_layout=True,
+            )
+
+        try:
+            resp = client.images.generate(
+                model=model,
+                prompt=ill_prompt,
+                quality=quality,
+                size=size,
+                background="transparent",
+            )
+            in_tok, out_tok, call_cost, _ = calculate_cost_usd(getattr(resp, "usage", None), model)
+            total_cost_spent += call_cost
+            b64 = resp.data[0].b64_json if getattr(resp, "data", None) else None
+            if not b64:
+                last_reason = "empty_image_response"
+                log_image_event(
+                    {
+                        "user_id": user_id, "post_id": post_id, "model": model, "quality": quality, "size": size,
+                        "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": call_cost,
+                        "attempt": attempt, "status": "failed", "failure_reason": last_reason,
+                        "is_mock": False, "used_fallback_card": False,
+                    },
+                    db=db,
+                )
+                continue
+
+            GENERATED_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+            ill_raw_path = GENERATED_IMAGES_DIR / f"ill_{safe_post}_a{attempt}.png"
+            ill_raw_path.write_bytes(base64.b64decode(b64))
+            ok, check_err = run_illustration_checks(str(ill_raw_path), expected_size=1024)
+            if ok:
+                save_cached_prompt_image(cache_key, str(ill_raw_path))
+                out_path = GENERATED_IMAGES_DIR / f"live_{safe_post}.png"
+                compose_post_image(content=content, brand_kit=brand_kit, illustration_path=str(ill_raw_path), output_path=out_path)
+                log_image_event(
+                    {
+                        "user_id": user_id, "post_id": post_id, "model": model, "quality": quality, "size": size,
+                        "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": call_cost,
+                        "attempt": attempt, "status": "ok", "failure_reason": None,
+                        "is_mock": False, "used_fallback_card": False,
+                    },
+                    db=db,
+                )
+                return {
+                    "status": "ok",
+                    "image_path": str(out_path),
+                    "cost_usd": round(total_cost_spent, 6),
+                    "attempts": attempt,
+                    "failure_reason": None,
+                    "used_fallback_card": False,
+                    "used_fallback_layout": False,
+                    "brand_warning": brand_warning,
+                    "content": content,
+                }
+
+            last_reason = check_err or "illustration_check_failed"
+            log_image_event(
+                {
+                    "user_id": user_id, "post_id": post_id, "model": model, "quality": quality, "size": size,
+                    "input_tokens": in_tok, "output_tokens": out_tok, "cost_usd": call_cost,
+                    "attempt": attempt, "status": "failed", "failure_reason": last_reason,
+                    "is_mock": False, "used_fallback_card": False,
+                },
+                db=db,
+            )
+        except Exception as exc:
+            last_reason = f"openai_error: {type(exc).__name__}"
+            logger.warning(f"OpenAI illustration attempt {attempt} failed: {last_reason}")
+            log_image_event(
+                {
+                    "user_id": user_id, "post_id": post_id, "model": model, "quality": quality, "size": size,
+                    "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+                    "attempt": attempt, "status": "failed", "failure_reason": last_reason,
+                    "is_mock": False, "used_fallback_card": False,
+                },
+                db=db,
+            )
+
+    return _compose_and_return(
+        content=content,
+        ill_path=None,
+        status_val="fallback_layout",
+        reason=last_reason,
+        cost_usd=total_cost_spent,
+        attempts=max_attempts,
+        is_mock=False,
+        used_fallback_layout=True,
     )

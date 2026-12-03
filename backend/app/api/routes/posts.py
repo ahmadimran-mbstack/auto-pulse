@@ -906,3 +906,19 @@ def get_post_agent_trace(
         agent_trace=run.agent_trace if run else None,
     )
 
+
+@router.get("/generated-image/{user_id}/{filename}")
+def get_generated_post_image(user_id: str, filename: str):
+    """Serve a generated post PNG from object storage."""
+    import re
+    from app.services.storage import get_storage_backend
+
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", user_id) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.png", filename):
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Image not found")
+    storage_key = f"post_images/{user_id}/{filename}"
+    try:
+        data = get_storage_backend().get(storage_key)
+    except Exception as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Image not found") from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+

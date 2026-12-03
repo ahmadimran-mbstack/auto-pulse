@@ -151,3 +151,57 @@ def run_free_image_checks(
 
     # TODO(vision-check): Optional future vision LLM quality check hook goes here.
     return True, None
+
+
+def run_illustration_checks(image_path: str, expected_size: int = 1024) -> Tuple[bool, Optional[str]]:
+    """Part 4 free checks for AI illustration: exists, size, not blank, >=70% dark/transparent, dark edges."""
+    p = Path(image_path)
+    if not p.exists() or p.stat().st_size < 1024:
+        return False, "illustration_missing_or_empty"
+    try:
+        with Image.open(p) as raw:
+            rgba = raw.convert("RGBA")
+    except Exception as exc:
+        return False, f"illustration_corrupt: {exc}"
+
+    w, h = rgba.size
+    if w != expected_size or h != expected_size:
+        return False, f"illustration_wrong_size: {w}x{h}"
+
+    rgb = rgba.convert("RGB")
+    stat = ImageStat.Stat(rgb)
+    if max(stat.stddev) < 3.0:
+        return False, "illustration_blank"
+
+    # Downsample to 128x128 for fast pixel/edge checks
+    small = rgba.resize((128, 128), Image.Resampling.BILINEAR)
+    px = small.load()
+    total = 128 * 128
+    dark_count = 0
+    transparent_count = 0
+    edge_total = 0
+    edge_dark = 0
+    for y in range(128):
+        for x in range(128):
+            r, g, b, a = px[x, y]
+            luma = 0.299 * r + 0.587 * g + 0.114 * b
+            is_trans = a < 25
+            if is_trans:
+                transparent_count += 1
+            is_dark = is_trans or (luma < 40)
+            if is_dark:
+                dark_count += 1
+            if x < 6 or x >= 122 or y < 6 or y >= 122:
+                edge_total += 1
+                if is_dark:
+                    edge_dark += 1
+
+    dark_ratio = dark_count / total
+    trans_ratio = transparent_count / total
+    edge_dark_ratio = edge_dark / max(1, edge_total)
+    # Require >=70% dark pixels for opaque black-bg images; transparent cut-outs only need >=40% transparent + dark edges
+    if trans_ratio < 0.40 and dark_ratio < 0.70:
+        return False, f"illustration_not_mostly_dark ({dark_ratio:.2f})"
+    if edge_dark_ratio < 0.85:
+        return False, f"illustration_edges_not_dark ({edge_dark_ratio:.2f})"
+    return True, None

@@ -481,10 +481,10 @@ def compile_customization_context(
     ]
 
     retrieval_ready = any(
-        (f.get("embedding") is not None and f.get("embedding_model") == settings.HF_EMBEDDING_MODEL)
+        (f.get("embedding") is not None and f.get("embedding_model") == settings.GEMINI_EMBEDDING_MODEL)
         for f in (dedup_facts + doc_experiences)
     ) or any(
-        (s.get("embedding") is not None and s.get("embedding_model") == settings.HF_EMBEDDING_MODEL)
+        (s.get("embedding") is not None and s.get("embedding_model") == settings.GEMINI_EMBEDDING_MODEL)
         for s in active_samples
     )
 
