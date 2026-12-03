@@ -174,7 +174,7 @@ def list_posts(
                 post_format=p.post_format,
                 ai_score=p.ai_score,
                 needs_review=p.needs_review,
-                topic=p.topic_title,
+                topic=None,
                 has_image=post_has_image(p.image_spec),
             )
         )

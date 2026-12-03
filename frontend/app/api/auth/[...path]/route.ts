@@ -12,7 +12,7 @@ import {
 // Reference: https://neon.com/docs/auth/quick-start/nextjs-api-only
 const baseHandlers = auth.handler();
 
-export const AUTH_COOKIE_NAMES = [
+const AUTH_COOKIE_NAMES = [
   "__Secure-neon-auth.session_token",
   "__Secure-neon-auth.local.session_data",
   "__Secure-neon-auth.session_challenge",

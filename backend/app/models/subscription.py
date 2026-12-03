@@ -100,6 +100,7 @@ class Payment(Base):
         DateTime(timezone=True), nullable=True
     )
     reject_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    screenshot_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(Text, nullable=False, server_default="checkout")
     recorded_by: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
