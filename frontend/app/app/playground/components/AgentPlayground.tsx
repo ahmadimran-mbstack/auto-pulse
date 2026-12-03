@@ -273,7 +273,7 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     const resolvedImgUrl = imgUrlRaw
       ? imgUrlRaw.startsWith("http")
         ? imgUrlRaw
-        : `${env.NEXT_PUBLIC_API_BASE_URL.replace(/\/$/, "")}${imgUrlRaw}`
+        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`
       : null;
     setPostImageUrl(resolvedImgUrl);
     const bw = draftObj?.brand_warning as
