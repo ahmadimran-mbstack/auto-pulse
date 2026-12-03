@@ -2329,6 +2329,7 @@ def execute_pipeline(
                     step_callback=step_callback,
                     event_emitter=event_emitter,
                     run_id=run_id,
+                    search_tool=search_tool,
                 )
                 merged_state.update(flow_result)
                 last_node = str(flow_result.get("failed_stage") or flow_result.get("status") or "succeeded")
