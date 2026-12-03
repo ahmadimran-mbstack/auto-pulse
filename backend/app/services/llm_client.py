@@ -245,6 +245,24 @@ def _extract_tokens_from_lc(raw_msg: Any) -> Tuple[int, int]:
     return 0, 0
 
 
+def _extract_text_from_lc_content(content: Any) -> str:
+    """Extract plain text from LangChain AIMessage.content (str or list of content blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                if block.get("type") == "text" or "text" in block:
+                    txt = block.get("text")
+                    if txt:
+                        parts.append(str(txt))
+        return "\n".join(parts)
+    return str(content or "")
+
+
 def _invoke_primary_once(
     model_name: str,
     temperature: float,
@@ -273,11 +291,11 @@ def _invoke_primary_once(
             raw = model.invoke(guided)
             content = getattr(raw, "content", raw)
             in_tok, out_tok = _extract_tokens_from_lc(raw)
-            return str(content or ""), in_tok, out_tok
+            return _extract_text_from_lc_content(content), in_tok, out_tok
         raw = model.invoke(lc_msgs)
         content = getattr(raw, "content", raw)
         in_tok, out_tok = _extract_tokens_from_lc(raw)
-        return str(content or ""), in_tok, out_tok
+        return _extract_text_from_lc_content(content), in_tok, out_tok
 
     return _run_with_timeout(_call, timeout_s)
 

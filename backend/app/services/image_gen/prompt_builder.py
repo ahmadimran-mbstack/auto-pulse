@@ -92,3 +92,64 @@ def save_cached_prompt_image(cache_key: str, src_path: str) -> str:
     with open(src_path, "rb") as f_in:
         dst.write_bytes(f_in.read())
     return str(dst)
+
+
+_NAMED_COLORS = (
+    ("black", (0, 0, 0)),
+    ("white", (255, 255, 255)),
+    ("navy blue", (16, 24, 64)),
+    ("royal blue", (47, 128, 255)),
+    ("sky blue", (56, 189, 248)),
+    ("teal", (20, 184, 166)),
+    ("emerald green", (16, 185, 129)),
+    ("green", (34, 197, 94)),
+    ("amber gold", (245, 158, 11)),
+    ("orange", (249, 115, 22)),
+    ("red", (239, 68, 68)),
+    ("pink", (236, 72, 153)),
+    ("purple", (139, 92, 246)),
+    ("indigo", (99, 102, 241)),
+    ("slate", (100, 116, 139)),
+)
+
+
+def hex_to_color_name(hex_color: str) -> str:
+    """Convert a #RRGGBB hex color to a simple English color name."""
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return "royal blue"
+    try:
+        r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        return "royal blue"
+    best_name = "royal blue"
+    best_dist = 10**9
+    for name, (cr, cg, cb) in _NAMED_COLORS:
+        d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
+        if d < best_dist:
+            best_dist = d
+            best_name = name
+    return best_name
+
+
+def build_illustration_prompt(subject: str, primary_hex: str) -> str:
+    """Build the Part 4 3D glossy illustration prompt on a pure black background."""
+    clean_subj = " ".join((subject or "glowing lightbulb").strip().split())[:100]
+    color_name = hex_to_color_name(primary_hex)
+    return (
+        f"A single glossy 3D rendered {clean_subj}, centered, soft studio lighting, rounded shapes, "
+        f"color palette of {color_name} and white with a soft glow, on a pure black background. "
+        "No text, no letters, no numbers, no logos, no watermarks, no people."
+    )
+
+
+def compute_illustration_cache_key(
+    subject: str,
+    color_name: str,
+    model: str,
+    quality: str,
+    size: str,
+) -> str:
+    """Compute SHA-256 cache key of (subject, color_name, model, quality, size)."""
+    payload = f"{subject.strip().lower()}||{color_name.strip().lower()}||{model}||{quality}||{size}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()

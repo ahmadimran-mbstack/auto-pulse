@@ -2373,6 +2373,72 @@ def execute_pipeline(
 
     merged_state["last_node"] = last_node
 
+    # Post-gate image generation (60s timeout; failures never fail the post run)
+    if (
+        getattr(settings, "ENABLE_IMAGES", True)
+        and merged_state.get("status") in (None, "succeeded", "completed")
+        and isinstance(merged_state.get("draft"), dict)
+        and (merged_state["draft"].get("post_text") or "").strip()
+    ):
+        import re as _re
+        from pathlib import Path as _Path
+        from app.services.image_gen import generate_post_image
+        from app.services.image_gen.brand_kit import get_brand_kit
+        from app.services.storage import get_storage_backend
+
+        img_post_id = str(run_id or uuid.uuid4())
+        safe_uid = _re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:48]
+        safe_pid = _re.sub(r"[^a-zA-Z0-9_-]", "_", img_post_id)[:48]
+        image_url: Optional[str] = None
+        image_status = "failed"
+        image_cost_usd = 0.0
+        brand_warning: Optional[Dict[str, Any]] = None
+
+        try:
+            img_res = run_call_with_timeout(
+                generate_post_image,
+                kwargs={
+                    "post_text": str(merged_state["draft"].get("post_text") or ""),
+                    "user_id": user_id,
+                    "post_id": img_post_id,
+                    "template": "brand_layout",
+                    "headline": merged_state.get("topic_label") or merged_state.get("topic_title"),
+                },
+                timeout_seconds=60.0,
+            )
+            image_status = str(img_res.get("status") or "failed")
+            image_cost_usd = float(img_res.get("cost_usd") or 0.0)
+            brand_warning = img_res.get("brand_warning")
+            img_path_str = img_res.get("image_path")
+            if img_path_str and _Path(img_path_str).exists():
+                storage_key = f"post_images/{safe_uid}/{safe_pid}.png"
+                storage = get_storage_backend()
+                storage.put(storage_key, _Path(img_path_str).read_bytes(), content_type="image/png")
+                image_url = storage.presigned_get(storage_key, expires_in=86400) or f"/posts/generated-image/{safe_uid}/{safe_pid}.png"
+        except Exception as img_exc:
+            logger.warning(f"[IMAGE GEN] Post-gate image step failed for run {run_id}: {img_exc}")
+            image_status = "failed"
+            image_url = None
+            try:
+                brand_warning = get_brand_kit(user_id).get("brand_warning")
+            except Exception:
+                brand_warning = None
+
+        merged_state["image_url"] = image_url
+        merged_state["image_status"] = image_status
+        merged_state["cost_usd"] = image_cost_usd
+        merged_state["brand_warning"] = brand_warning
+        updated_draft = dict(merged_state["draft"])
+        updated_draft["image_url"] = image_url
+        updated_draft["image_status"] = image_status
+        updated_draft["cost_usd"] = image_cost_usd
+        updated_draft["brand_warning"] = brand_warning
+        merged_state["draft"] = updated_draft
+        if isinstance(merged_state.get("best_draft"), dict):
+            merged_state["best_draft"] = dict(updated_draft)
+        if isinstance(merged_state.get("best_clean_draft"), dict):
+            merged_state["best_clean_draft"] = dict(updated_draft)
+
     # Record event write overhead into internal_trace if present
     if event_emitter is not None:
         event_emitter.flush()

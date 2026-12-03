@@ -234,3 +234,78 @@ export async function activateCustomizationVersion(id: string): Promise<Compiled
     method: "POST",
   });
 }
+
+export interface BrandWarning {
+  missing: string[];
+  message: string;
+  action_label: string;
+  action_path: string;
+}
+
+export interface BrandKitDetails {
+  brand_name: string;
+  website_url: string;
+  domain: string;
+  primary_color: string;
+  secondary_color: string;
+  effective_primary: string;
+  effective_secondary: string;
+  has_logo: boolean;
+  logo_url: string | null;
+  missing: string[];
+  brand_warning: BrandWarning | null;
+}
+
+export async function getBrandDetails(): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand");
+}
+
+export async function updateBrandDetails(payload: {
+  brand_name?: string;
+  website_url?: string;
+  primary_color?: string;
+  secondary_color?: string;
+}): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadBrandLogo(file: File): Promise<BrandKitDetails> {
+  const token = await getFreshToken();
+  const base = env.NEXT_PUBLIC_API_BASE_URL.replace(/\/$/, "");
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${base}/customization/brand/logo`, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  });
+  if (!res.ok) {
+    let msg = "Logo upload failed.";
+    try {
+      const err = await res.json();
+      msg = err?.detail?.message || err?.detail || msg;
+    } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function deleteBrandLogo(): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/logo", {
+    method: "DELETE",
+  });
+}
+
+export async function fetchBrandLogoBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.NEXT_PUBLIC_API_BASE_URL.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/logo`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}

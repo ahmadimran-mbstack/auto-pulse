@@ -188,7 +188,9 @@ class Settings(BaseSettings):
     S3_REGION: str = "auto"
     RETAIN_ORIGINALS: bool = True
 
-    # Embeddings & retrieval (Hugging Face Inference API)
+    # Embeddings & retrieval (Gemini Embedding API)
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    GEMINI_EMBEDDING_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
     HF_EMBEDDING_API_KEY: Optional[str] = None
     HF_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     HF_EMBEDDING_PROVIDER: str = "hf-inference"
@@ -201,6 +203,7 @@ class Settings(BaseSettings):
     RETRIEVAL_FACTS_TOP_K: int = 8
     RETRIEVAL_EXEMPLARS_TOP_K: int = 3
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
+    ENABLE_IMAGES: bool = True
 
     @field_validator("STORAGE_BACKEND")
     @classmethod
