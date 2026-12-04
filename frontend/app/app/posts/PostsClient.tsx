@@ -22,23 +22,20 @@ import {
   ExternalLinkIcon,
   Loader2Icon,
   CopyIcon,
-  CheckIcon,
-  SparklesIcon,
   ArrowUpDownIcon,
   SendIcon,
   Trash2Icon,
+  FileTextIcon,
 } from "lucide-react";
 import { PublishDraftDialog } from "@/components/app/PublishDraftDialog";
 import { DeletePostDialog } from "@/components/app/DeletePostDialog";
 import { PageHeader } from "@/components/app/PageHeader";
 import { EmptyState } from "@/components/app/EmptyState";
 import { ErrorState } from "@/components/app/ErrorState";
-import { PostDecisionBadge } from "@/components/app/PostDecisionBadge";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { PostThumbnail } from "@/components/app/PostThumbnail";
 import { PlatformLabel } from "@/components/app/PlatformLabel";
 import { PostsSkeleton } from "@/components/app/PostsSkeleton";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -63,11 +60,7 @@ import {
 } from "@/components/ui/tooltip";
 import { usePostsQuery, useDeletePostMutation, prefetchPostDetail } from "@/lib/queries";
 import { getPosts } from "@/lib/api";
-import {
-  formatRunDate,
-  mapTabToStatusFilter,
-  type PostsTabFilter,
-} from "@/lib/posts";
+import { formatDecisionTime, formatRunDate, mapTabToStatusFilter, type PostsTabFilter } from "@/lib/posts";
 import type { PostListItem } from "@/types/posts";
 import { toast } from "sonner";
 
@@ -105,32 +98,46 @@ function hashString(str: string): number {
 
 function getCategoryTags(post: PostListItem): { label: string; colorClass: string }[] {
   const tags: string[] = [];
+  const normalizedTitle = (post.topic_title || "").trim().toLowerCase();
+
   if (post.post_format) {
     tags.push(post.post_format.replace(/_/g, " "));
   }
-  if (post.topic) {
-    tags.push(post.topic);
-  }
-  if (tags.length === 0 && post.topic_title) {
-    const words = post.topic_title
-      .split(/[\s,:-]+/)
-      .filter(
-        (w) =>
-          w.length > 3 &&
-          !/^(with|from|this|that|your|what|more|some|very|about|when|then)$/i.test(w)
-      );
-    if (words[0]) tags.push(words[0]);
-    if (words[1]) tags.push(words[1]);
+  if (post.topic && post.topic.trim().toLowerCase() !== normalizedTitle) {
+    tags.push(post.topic.trim());
   }
   if (tags.length === 0) {
-    tags.push("Tech", "Engineering");
+    tags.push("text");
   }
 
-  return tags.slice(0, 3).map((tag) => ({
+  return tags.map((tag) => ({
     label: tag,
     colorClass:
       TAG_COLOR_PALETTES[Math.abs(hashString(tag)) % TAG_COLOR_PALETTES.length],
   }));
+}
+
+function formatShortTitle(title: string, maxWords = 4): string {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return title.trim();
+  return `${words.slice(0, maxWords).join(" ")}...`;
+}
+
+function getDecisionTooltipText(post: PostListItem): string | null {
+  const decision =
+    post.approval?.decision ??
+    (post.status === "approved"
+      ? "approved"
+      : post.status === "rejected"
+        ? "rejected"
+        : null);
+  if (!decision || post.status === "awaiting_approval" || post.status === "draft") {
+    return null;
+  }
+  const channel = post.approval?.channel === "slack" ? "Slack" : "Email";
+  const label = decision === "approved" ? `Approved via ${channel}` : `Rejected via ${channel}`;
+  const time = post.approval?.decided_at ? formatDecisionTime(post.approval.decided_at) : "";
+  return time ? `${label} · ${time}` : label;
 }
 
 function getAuthenticityPercentage(score: number | null | undefined): number {
@@ -139,32 +146,32 @@ function getAuthenticityPercentage(score: number | null | undefined): number {
   return Math.min(100, score);
 }
 
+const VALID_POST_TABS: PostsTabFilter[] = [
+  "all",
+  "needs_approval",
+  "scheduled",
+  "published",
+  "problems",
+];
+
 export function PostsClient({ user }: PostsClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlStatus = searchParams.get("status") as PostsTabFilter | null;
 
-  const validTabs: PostsTabFilter[] = [
-    "all",
-    "needs_approval",
-    "scheduled",
-    "published",
-    "problems",
-  ];
-  const initialTab: PostsTabFilter =
-    urlStatus && validTabs.includes(urlStatus) ? urlStatus : "all";
+  const activeTab: PostsTabFilter =
+    urlStatus && VALID_POST_TABS.includes(urlStatus) ? urlStatus : "all";
 
-  const [activeTab, setActiveTab] = React.useState<PostsTabFilter>(initialTab);
-
-  // Sync state if URL query parameter changes
-  React.useEffect(() => {
-    if (urlStatus && validTabs.includes(urlStatus)) {
-      setActiveTab(urlStatus);
-    }
-  }, [urlStatus]);
+  // Cursor pagination state scoped by activeTab + base cursor
+  const [paginationState, setPaginationState] = React.useState<{
+    tab: PostsTabFilter;
+    extraItems: PostListItem[];
+    cursor: string | null | undefined;
+  }>({ tab: activeTab, extraItems: [], cursor: undefined });
+  const [loadingMore, setLoadingMore] = React.useState(false);
 
   const handleTabChange = (nextTab: PostsTabFilter) => {
-    setActiveTab(nextTab);
+    setPaginationState({ tab: nextTab, extraItems: [], cursor: undefined });
     const params = new URLSearchParams(searchParams.toString());
     if (nextTab === "all") {
       params.delete("status");
@@ -173,11 +180,6 @@ export function PostsClient({ user }: PostsClientProps) {
     }
     router.push(`/app/posts?${params.toString()}`);
   };
-
-  // Cursor pagination state
-  const [extraItems, setExtraItems] = React.useState<PostListItem[]>([]);
-  const [nextCursor, setNextCursor] = React.useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = React.useState(false);
 
   // Quick view sheet state & publish draft dialog state
   const [quickViewPost, setQuickViewPost] = React.useState<PostListItem | null>(null);
@@ -191,11 +193,14 @@ export function PostsClient({ user }: PostsClientProps) {
     limit: 20,
   });
 
-  // When active tab or fresh query data arrives, update cursor and reset appended pages
-  React.useEffect(() => {
-    setExtraItems([]);
-    setNextCursor(data?.next_cursor ?? null);
-  }, [activeTab, data?.next_cursor]);
+  const extraItems = React.useMemo(
+    () => (paginationState.tab === activeTab ? paginationState.extraItems : []),
+    [paginationState.tab, paginationState.extraItems, activeTab]
+  );
+  const nextCursor =
+    paginationState.tab === activeTab && paginationState.cursor !== undefined
+      ? paginationState.cursor
+      : (data?.next_cursor ?? null);
 
   // Combined post list: base items from query + extra items loaded via cursor
   const deleteMutation = useDeletePostMutation(user.id);
@@ -217,8 +222,11 @@ export function PostsClient({ user }: PostsClientProps) {
         cursor: nextCursor,
         limit: 20,
       });
-      setExtraItems((prev) => [...prev, ...res.items]);
-      setNextCursor(res.next_cursor);
+      setPaginationState((prev) => ({
+        tab: activeTab,
+        extraItems: [...(prev.tab === activeTab ? prev.extraItems : []), ...res.items],
+        cursor: res.next_cursor,
+      }));
     } catch {
       toast.error("Failed to load more posts");
     } finally {
@@ -263,24 +271,29 @@ export function PostsClient({ user }: PostsClientProps) {
             const post = row.original;
             return (
               <div
-                className="flex items-center gap-3.5 min-w-0 max-w-md cursor-pointer group"
+                className="flex items-center gap-3 min-w-0 w-full cursor-pointer group"
                 onClick={() => handleOpenQuickView(post)}
               >
-                {/* 40px Circular Avatar (only when post has an image) */}
-                {post.has_image !== false && (
-                  <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0">
+                {/* 40px Circular Avatar or placeholder so every row aligns */}
+                <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
+                  {post.has_image !== false ? (
                     <PostThumbnail
                       postId={post.id}
                       alt={post.topic_title}
                       width={240}
                       className="size-full object-cover rounded-full group-hover:scale-105 transition-transform duration-200"
                     />
-                  </div>
-                )}
+                  ) : (
+                    <FileTextIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                  )}
+                </div>
 
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="text-sm font-semibold text-foreground truncate group-hover:underline">
-                    {post.topic_title}
+                  <p
+                    title={post.topic_title}
+                    className="text-sm font-semibold text-foreground truncate group-hover:underline"
+                  >
+                    {formatShortTitle(post.topic_title, 4)}
                   </p>
                   <p className="text-xs text-muted-foreground truncate">
                     <span className="font-medium text-foreground/75">
@@ -294,7 +307,7 @@ export function PostsClient({ user }: PostsClientProps) {
           },
         }),
 
-        // 2. Channel & Status
+        // 2. Channel & Status (fixed row height; decision provenance shown in tooltip & drawer)
         columnHelper.accessor("status", {
           header: () => (
             <span className="font-semibold text-xs text-foreground uppercase tracking-wider">
@@ -303,30 +316,41 @@ export function PostsClient({ user }: PostsClientProps) {
           ),
           cell: ({ row }) => {
             const post = row.original;
+            const decisionTip = getDecisionTooltipText(post);
+            const statusNode = (
+              <StatusBadge
+                status={post.status}
+                className="px-2 py-0.5 text-[11px]"
+                label={
+                  post.status === "draft"
+                    ? "Draft"
+                    : post.status === "awaiting_approval"
+                      ? "Approval"
+                      : post.status === "expired"
+                        ? "Skipped"
+                        : undefined
+                }
+              />
+            );
             return (
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <PlatformLabel platform="linkedin" size="xs" />
-                <StatusBadge
-                  status={post.status}
-                  label={
-                    post.status === "draft"
-                      ? "Draft ready"
-                      : post.status === "awaiting_approval"
-                        ? "Waiting for your approval"
-                        : post.status === "expired"
-                          ? "Skipped (not approved)"
-                          : undefined
-                  }
-                />
-                {post.approval?.decision && (
-                  <PostDecisionBadge post={post} layout="horizontal" />
+                {decisionTip ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex">{statusNode}</span>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{decisionTip}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  statusNode
                 )}
               </div>
             );
           },
         }),
 
-        // 3. Category / Tags (Soft Pastel Pills like inspiration)
+        // 3. Category / Content Type Tags (max 2 tags + '+N' chip, hidden on smaller screens)
         columnHelper.display({
           id: "category",
           header: () => (
@@ -336,16 +360,23 @@ export function PostsClient({ user }: PostsClientProps) {
           ),
           cell: ({ row }) => {
             const tags = getCategoryTags(row.original);
+            const visibleTags = tags.slice(0, 2);
+            const extraCount = tags.length - visibleTags.length;
             return (
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {tags.map((t, idx) => (
+              <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                {visibleTags.map((t, idx) => (
                   <span
                     key={idx}
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium select-none ${t.colorClass}`}
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium select-none max-w-[140px] truncate ${t.colorClass}`}
                   >
                     {t.label}
                   </span>
                 ))}
+                {extraCount > 0 && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border shrink-0">
+                    +{extraCount}
+                  </span>
+                )}
               </div>
             );
           },
@@ -362,14 +393,14 @@ export function PostsClient({ user }: PostsClientProps) {
           cell: ({ row }) => {
             const authenticity = getAuthenticityPercentage(row.original.ai_score);
             return (
-              <div className="flex items-center gap-3">
-                <div className="w-24 sm:w-28 bg-muted rounded-full h-2 overflow-hidden shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-20 xl:w-24 bg-muted rounded-full h-2 overflow-hidden shrink-0">
                   <div
                     className="bg-primary h-full rounded-full transition-all duration-300"
                     style={{ width: `${authenticity}%` }}
                   />
                 </div>
-                <span className="text-xs font-semibold tabular-nums text-foreground">
+                <span className="text-xs font-semibold tabular-nums text-foreground shrink-0">
                   {authenticity}%
                 </span>
               </div>
@@ -389,15 +420,20 @@ export function PostsClient({ user }: PostsClientProps) {
                 onClick={(e) => e.stopPropagation()}
               >
                 {post.status === "draft" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-7 px-2.5 text-xs gap-1.5 mr-1"
-                    onClick={() => setPublishPostTarget(post)}
-                  >
-                    <SendIcon className="size-3" />
-                    <span>Post now</span>
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 text-primary hover:text-primary hover:bg-primary/10"
+                        onClick={() => setPublishPostTarget(post)}
+                        aria-label="Post now"
+                      >
+                        <SendIcon className="size-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">Post now</TooltipContent>
+                  </Tooltip>
                 )}
                 <Button
                   variant="ghost"
@@ -570,12 +606,25 @@ export function PostsClient({ user }: PostsClientProps) {
         <div className="space-y-4">
           {/* Desktop & Tablet Table (>= 768px) */}
           <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs hidden md:block">
-            <Table>
+            <Table className="table-fixed w-full">
+              <colgroup>
+                <col className="w-auto" />
+                <col className="w-[185px]" />
+                <col className="hidden lg:table-column w-[145px]" />
+                <col className="w-[165px]" />
+                <col className="w-[205px]" />
+              </colgroup>
               <TableHeader className="bg-muted/30">
                 {table.getHeaderGroups().map((headerGroup) => (
                   <TableRow key={headerGroup.id} className="hover:bg-transparent">
                     {headerGroup.headers.map((header) => (
-                      <TableHead key={header.id} colSpan={header.colSpan} className="h-12 px-4">
+                      <TableHead
+                        key={header.id}
+                        colSpan={header.colSpan}
+                        className={`h-12 px-4 ${
+                          header.column.id === "category" ? "hidden lg:table-cell" : ""
+                        }`}
+                      >
                         {header.isPlaceholder ? null : (
                           <FlexRender header={header} />
                         )}
@@ -593,7 +642,12 @@ export function PostsClient({ user }: PostsClientProps) {
                     className="cursor-pointer hover:bg-muted/30 transition-colors h-16 border-b border-border/60"
                   >
                     {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id} className="px-4 py-3 align-middle">
+                      <TableCell
+                        key={cell.id}
+                        className={`px-4 py-3 align-middle overflow-hidden ${
+                          cell.column.id === "category" ? "hidden lg:table-cell" : ""
+                        }`}
+                      >
                         <FlexRender cell={cell} />
                       </TableCell>
                     ))}
@@ -626,16 +680,18 @@ export function PostsClient({ user }: PostsClientProps) {
                   </div>
 
                   <div className="flex items-center gap-3">
-                    {post.has_image !== false && (
-                      <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0">
+                    <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
+                      {post.has_image !== false ? (
                         <PostThumbnail
                           postId={post.id}
                           alt={post.topic_title}
                           width={240}
                           className="size-full object-cover rounded-full"
                         />
-                      </div>
-                    )}
+                      ) : (
+                        <FileTextIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                      )}
+                    </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-sm font-semibold text-foreground truncate">
                         {post.topic_title}
@@ -752,7 +808,10 @@ export function PostsClient({ user }: PostsClientProps) {
           const targetId = deleteTarget.id;
           try {
             await deleteMutation.mutateAsync(targetId);
-            setExtraItems((prev) => prev.filter((item) => item.id !== targetId));
+            setPaginationState((prev) => ({
+              ...prev,
+              extraItems: prev.extraItems.filter((item) => item.id !== targetId),
+            }));
             setDeleteTarget(null);
             toast.success("Post deleted");
           } catch (err) {

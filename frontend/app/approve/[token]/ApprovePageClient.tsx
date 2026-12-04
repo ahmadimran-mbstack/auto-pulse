@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { env } from "@/lib/env";
 import { formatDecisionDeadline } from "@/lib/posts";
 import { PostPreview } from "@/app/components/PostPreview";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { Activity, AlertCircle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import type { PublicApprovalData, PublicApprovalState } from "@/types/posts";
 
 interface ApprovePageClientProps {
@@ -16,11 +18,18 @@ interface ApprovePageClientProps {
 }
 
 export function ApprovePageClient({ token }: ApprovePageClientProps) {
+  const searchParams = useSearchParams();
+  const initialAction = searchParams.get("action");
   const [data, setData] = useState<PublicApprovalData | null>(null);
   const [state, setState] = useState<PublicApprovalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [isInvalidLink, setIsInvalidLink] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
+  const [regenerateNotice, setRegenerateNotice] = useState<string | null>(
+    initialAction === "regenerate"
+      ? "Image regeneration is coming soon — using the default preview image for now."
+      : null
+  );
 
   // Submitting state for the decision action
   const [submittingDecision, setSubmittingDecision] = useState<"approved" | "rejected" | null>(null);
@@ -345,9 +354,43 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           imageAlt={data.topic_title}
         />
 
-        {/* Action buttons */}
+        {/* Dummy Image QA Score (temporary while image_gen is in progress) */}
+        {imageUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+            <span className="text-muted-foreground font-medium">Image QA Score</span>
+            <Badge variant="approved" className="tabular-nums">
+              94 / 100 · Passed (Preview)
+            </Badge>
+          </div>
+        )}
+
+        {regenerateNotice && (
+          <Alert>
+            <AlertDescription className="text-caption">
+              {regenerateNotice}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Action buttons: Approve, Reject, Regenerate */}
         {state === "pending" && (
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-border">
+            <Button
+              type="button"
+              variant="outline"
+              size="default"
+              onClick={() =>
+                setRegenerateNotice(
+                  "Image regeneration is coming soon — using the default preview image for now."
+                )
+              }
+              disabled={submittingDecision !== null}
+              className="gap-1.5 mr-auto"
+            >
+              <RefreshCw className="size-3.5" />
+              <span>Regenerate</span>
+            </Button>
+
             <Button
               type="button"
               variant="outline"

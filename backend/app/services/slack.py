@@ -325,7 +325,7 @@ def build_approval_blocks(
             },
         })
 
-    # Image block
+    # Image block + dummy Image QA Score (temporary while image_gen is in progress)
     if image_file_id:
         blocks.append({
             "type": "image",
@@ -339,7 +339,18 @@ def build_approval_blocks(
             "alt_text": "Post image preview",
         })
 
-    # Actions: Approve & Reject buttons
+    if image_file_id or signed_image_url:
+        blocks.append({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": ":frame_with_picture: *Image QA Score:* 94 / 100 (Passed · Preview)",
+                }
+            ],
+        })
+
+    # Actions: Approve, Reject & Regenerate buttons
     blocks.append({
         "type": "actions",
         "elements": [
@@ -364,6 +375,12 @@ def build_approval_blocks(
                 "text": {"type": "plain_text", "text": "Reject", "emoji": True},
                 "style": "danger",
                 "action_id": "reject_post",
+                "value": str(post_id),
+            },
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Regenerate", "emoji": True},
+                "action_id": "regenerate_post",
                 "value": str(post_id),
             },
         ],
@@ -737,7 +754,7 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
     action_id = action.get("action_id")
     action_value = action.get("value")
 
-    if action_id not in ("approve_post", "reject_post"):
+    if action_id not in ("approve_post", "reject_post", "regenerate_post"):
         return {"status": "ignored", "action_id": action_id}
 
     user_data = payload.get("user") or {}
@@ -750,6 +767,13 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
     message_data = payload.get("message") or {}
     message_ts = container_data.get("message_ts") or message_data.get("ts")
     response_url = payload.get("response_url")
+
+    if action_id == "regenerate_post":
+        send_ephemeral_response(
+            response_url,
+            "Image regeneration is coming soon — using the default preview image for now. Use Approve or Reject to decide on this post.",
+        )
+        return {"status": "regenerate_placeholder"}
 
     # 1. Enforce rate limiting (30 requests/min per Slack user)
     from app.core.limiter import is_rate_limited

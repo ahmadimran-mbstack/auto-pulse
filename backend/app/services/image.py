@@ -17,10 +17,13 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 FONTS_DIR = BACKEND_DIR / "assets" / "fonts"
 DISPLAY_FONT_PATH = FONTS_DIR / "BricolageGrotesque-Bold.ttf"
 BODY_FONT_PATH = FONTS_DIR / "DMSans-Medium.ttf"
+# Temporary default post image while the AI image generation module is in progress
+DEFAULT_POST_IMAGE_PATH = BACKEND_DIR / "assets" / "default-post-image.jpg"
 
 # Load font bytes into memory once at startup to avoid repeated disk reads
 _DISPLAY_FONT_BYTES: bytes = b""
 _BODY_FONT_BYTES: bytes = b""
+_DEFAULT_IMAGE_BYTES: bytes = b""
 
 if DISPLAY_FONT_PATH.exists():
     with open(DISPLAY_FONT_PATH, "rb") as f:
@@ -29,6 +32,10 @@ if DISPLAY_FONT_PATH.exists():
 if BODY_FONT_PATH.exists():
     with open(BODY_FONT_PATH, "rb") as f:
         _BODY_FONT_BYTES = f.read()
+
+if DEFAULT_POST_IMAGE_PATH.exists():
+    with open(DEFAULT_POST_IMAGE_PATH, "rb") as f:
+        _DEFAULT_IMAGE_BYTES = f.read()
 
 # Font object cache mapping (font_type, size) to loaded ImageFont instance
 _FONT_CACHE: Dict[Tuple[str, int], ImageFont.FreeTypeFont] = {}
@@ -61,13 +68,18 @@ if _DISPLAY_FONT_BYTES and _BODY_FONT_BYTES:
 
 # Build a deterministic ETag from canonical JSON of image_spec and requested width
 def build_image_etag(image_spec: Dict[str, Any], width: int) -> str:
-    canonical_json = json.dumps(image_spec, sort_keys=True, separators=(",", ":"))
+    payload = image_spec or {}
+    if _DEFAULT_IMAGE_BYTES:
+        payload = {**payload, "_default_image": "v1"}
+    canonical_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     spec_hash = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()[:16]
     return f'"{spec_hash}-{width}"'
 
 
 def post_has_image(image_spec: Any) -> bool:
-    """Return True when image_spec describes a renderable poster image."""
+    """Return True when default post image is present or image_spec describes a renderable image."""
+    if _DEFAULT_IMAGE_BYTES:
+        return True
     if not isinstance(image_spec, dict) or not image_spec:
         return False
     return bool(image_spec.get("headline") or image_spec.get("template_version"))
@@ -199,8 +211,17 @@ def wrap_text(text_to_wrap: str, font: ImageFont.FreeTypeFont, max_width: int, d
     return lines
 
 
-# Render branded square image from image_spec using preloaded fonts and optional width resizing
+# Render default post image (temporary while image_gen is in progress) or branded square image
 def render_post_image(image_spec: Dict[str, Any], width_target: int = 1200) -> bytes:
+    if _DEFAULT_IMAGE_BYTES:
+        img = Image.open(io.BytesIO(_DEFAULT_IMAGE_BYTES)).convert("RGB")
+        if width_target and img.width != width_target:
+            target_h = max(1, round(img.height * (width_target / img.width)))
+            img = img.resize((width_target, target_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
     ensure_fonts_exist()
 
     # 1200 x 1200 pixels base canvas

@@ -503,10 +503,20 @@ export async function submitManualPayment(payload: {
   method: "easypaisa" | "jazzcash";
   transaction_id: string;
   expected_amount_usd_cents?: number;
+  screenshot: File;
 }): Promise<import("@/types/plans").BillingPaymentItem> {
+  const fd = new FormData();
+  fd.set("plan_id", payload.plan_id);
+  fd.set("billing_interval", payload.billing_interval);
+  fd.set("method", payload.method);
+  fd.set("transaction_id", payload.transaction_id.trim());
+  if (payload.expected_amount_usd_cents !== undefined) {
+    fd.set("expected_amount_usd_cents", String(payload.expected_amount_usd_cents));
+  }
+  fd.set("screenshot", payload.screenshot);
   return apiCall("/api/billing/payments", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: fd,
   });
 }
 
