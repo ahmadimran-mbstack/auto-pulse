@@ -253,34 +253,57 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   }, [runData, elapsedSeconds]);
 
   React.useEffect(() => {
+    const resultObj =
+      (runData?.result as Record<string, unknown> | undefined) ||
+      (runData?.best_draft as Record<string, unknown> | undefined);
+    if (!resultObj) return;
+    const imgUrlRaw = typeof resultObj.image_url === "string" ? resultObj.image_url : null;
+    if (imgUrlRaw) {
+      const resolved = imgUrlRaw.startsWith("http")
+        ? imgUrlRaw
+        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`;
+      setPostImageUrl(resolved);
+    }
+    if ("brand_warning" in resultObj) {
+      const bw = resultObj.brand_warning as
+        | { missing: string[]; message: string; action_label: string; action_path: string }
+        | null
+        | undefined;
+      setBrandWarning(bw ?? null);
+    }
+  }, [runData]);
+
+  React.useEffect(() => {
     if (!runId || appliedRunId === runId) return;
 
     const completedEvt = [...events].reverse().find((e) => e.type === "run_completed");
     const draftObj =
-      (completedEvt?.payload?.final_post as Record<string, unknown> | undefined) ||
       (runStatus === "succeeded" || runStatus === "completed"
         ? (runData?.result as Record<string, unknown> | undefined) ||
-        (runData?.best_draft as Record<string, unknown> | undefined)
+          (runData?.best_draft as Record<string, unknown> | undefined)
         : runStatus === "cancelled"
           ? (runData?.best_draft as Record<string, unknown> | undefined)
-          : undefined);
+          : undefined) ||
+      (completedEvt?.payload?.final_post as Record<string, unknown> | undefined);
 
     const postText = draftObj?.post_text || draftObj?.caption;
     if (!postText || typeof postText !== "string") return;
 
     const fc = typeof draftObj?.first_comment === "string" ? draftObj.first_comment.trim() : "";
     const imgUrlRaw = typeof draftObj?.image_url === "string" ? draftObj.image_url : null;
-    const resolvedImgUrl = imgUrlRaw
-      ? imgUrlRaw.startsWith("http")
+    if (imgUrlRaw) {
+      const resolvedImgUrl = imgUrlRaw.startsWith("http")
         ? imgUrlRaw
-        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`
-      : null;
-    setPostImageUrl(resolvedImgUrl);
-    const bw = draftObj?.brand_warning as
-      | { missing: string[]; message: string; action_label: string; action_path: string }
-      | null
-      | undefined;
-    setBrandWarning(bw ?? null);
+        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`;
+      setPostImageUrl(resolvedImgUrl);
+    }
+    if (draftObj && "brand_warning" in draftObj) {
+      const bw = draftObj.brand_warning as
+        | { missing: string[]; message: string; action_label: string; action_path: string }
+        | null
+        | undefined;
+      setBrandWarning(bw ?? null);
+    }
 
     const meta: AgentDraftMetadata = {
       topic_title: (runData?.trace as Record<string, unknown> | undefined)?.topic_title as string | undefined,
