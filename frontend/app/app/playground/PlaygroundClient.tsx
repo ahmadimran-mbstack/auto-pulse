@@ -56,7 +56,7 @@ import {
   usePostToLinkedInMutation,
   usePostDetailQuery,
 } from "@/lib/queries";
-import { startLinkedInConnection, fetchPostImageBlob } from "@/lib/api";
+import { startLinkedInConnection, fetchPostImageFileBlob } from "@/lib/api";
 import { postTextToEditorHtml } from "@/lib/posts";
 import type { PostDetail } from "@/types/posts";
 import { ApiClientError } from "@/lib/api";
@@ -219,9 +219,11 @@ export function PlaygroundClient({ user }: PlaygroundClientProps) {
         sources: draftPost.sources,
       });
 
-      if (draftPost.has_image !== false) {
+      const hasGeneratedImage =
+        draftPost.image_status === "ready" || draftPost.image_status === "fallback_layout";
+      if (hasGeneratedImage) {
         try {
-          const blob = await fetchPostImageBlob(draftPost.id, 1200);
+          const blob = await fetchPostImageFileBlob(draftPost.id);
           const ext = blob.type === "image/jpeg" ? "jpg" : "png";
           const file = new File([blob], `post-${draftPost.id}.${ext}`, {
             type: blob.type || "image/png",
@@ -279,12 +281,32 @@ export function PlaygroundClient({ user }: PlaygroundClientProps) {
     clearFromPostParam,
   ]);
 
-  const handleUseInComposer = (text: string, meta?: any) => {
+  const handleUseInComposer = async (text: string, meta?: any) => {
     setPlainText(text);
     const htmlFormatted = `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br/>")}</p>`;
     setContentHtml(htmlFormatted);
     if (meta) {
       setDraftMeta(meta);
+    }
+    if (meta?.post_id) {
+      setSourcePostId(meta.post_id);
+      const hasGenImg =
+        meta.image_status === "ready" || meta.image_status === "fallback_layout";
+      if (hasGenImg) {
+        try {
+          const blob = await fetchPostImageFileBlob(meta.post_id);
+          const file = new File([blob], `post-${meta.post_id}.png`, {
+            type: blob.type || "image/png",
+          });
+          setImagePreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return URL.createObjectURL(blob);
+          });
+          setImageFile(file);
+        } catch {
+          // Non-fatal: still transfer text to composer
+        }
+      }
     }
     handleTabChange("composer");
     toast.success("Draft transferred to LinkedIn composer");

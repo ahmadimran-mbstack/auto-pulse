@@ -282,19 +282,18 @@ export function OverviewPostsSection({
                   {/* Top row: Avatar, Title, Run date, and StatusBadge + StatusRing */}
                   <div className="flex items-start sm:items-center justify-between gap-3 w-full min-w-0">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {post.has_image !== false && (
-                        <div
-                          style={{ backgroundColor: brandPrimaryHex || "var(--muted)" }}
-                          className="size-8 shrink-0 rounded-full overflow-hidden border border-border flex items-center justify-center text-xs font-semibold text-foreground"
-                        >
-                          <PostThumbnail
-                            postId={post.id}
-                            alt={post.topic_title}
-                            width={240}
-                            className="size-full object-cover rounded-full"
-                          />
-                        </div>
-                      )}
+                      <div
+                        style={{ backgroundColor: brandPrimaryHex || "var(--muted)" }}
+                        className="size-8 shrink-0 rounded-lg overflow-hidden border border-border flex items-center justify-center text-xs font-semibold text-foreground"
+                      >
+                        <PostThumbnail
+                          postId={post.id}
+                          alt={post.image_alt_text || post.topic_title}
+                          imageUrl={post.thumb_url || post.image_url}
+                          imageStatus={post.image_status}
+                          className="size-full object-cover rounded-lg"
+                        />
+                      </div>
 
                       <div className="min-w-0 flex-1">
                         <h4 className="font-sans text-sm font-semibold tracking-tight text-foreground truncate group-hover:underline">
@@ -344,19 +343,18 @@ export function OverviewPostsSection({
                   className="flex min-h-12 items-center justify-between px-3.5 py-2 rounded-xl border border-card-border bg-card transition-all duration-200 hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring w-full min-w-0 overflow-hidden motion-safe:animate-in motion-safe:fade-in-0 motion-safe:fill-mode-both"
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1 pr-3">
-                    {post.has_image !== false && (
-                      <div
-                        style={{ backgroundColor: brandPrimaryHex || "var(--muted)" }}
-                        className="size-6 shrink-0 rounded-full overflow-hidden border border-border"
-                      >
-                        <PostThumbnail
-                          postId={post.id}
-                          alt={post.topic_title}
-                          width={240}
-                          className="size-full object-cover rounded-full"
-                        />
-                      </div>
-                    )}
+                    <div
+                      style={{ backgroundColor: brandPrimaryHex || "var(--muted)" }}
+                      className="size-6 shrink-0 rounded-md overflow-hidden border border-border"
+                    >
+                      <PostThumbnail
+                        postId={post.id}
+                        alt={post.image_alt_text || post.topic_title}
+                        imageUrl={post.thumb_url || post.image_url}
+                        imageStatus={post.image_status}
+                        className="size-full object-cover rounded-md"
+                      />
+                    </div>
                     <span className="text-sm font-semibold text-foreground truncate min-w-0 flex-1">
                       {post.topic_title}
                     </span>

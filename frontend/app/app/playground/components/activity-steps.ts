@@ -57,6 +57,15 @@ export function mapEventToFriendlyStep(
     label = "Loaded your settings";
   } else if (type === "run_completed") {
     label = "Finished";
+  } else if (type === "image_started") {
+    label = "Creating your image";
+  } else if (type === "image_completed") {
+    label =
+      payload.image_status === "fallback_layout"
+        ? "Image ready (simple layout)"
+        : "Image ready";
+  } else if (type === "image_failed") {
+    label = "Image skipped. Your post is ready.";
   } else if (type === "run_failed") {
     label = "Could not finish this draft";
   } else if (type === "topic_selected" || agent === "topic finder" || agent === "finder") {
