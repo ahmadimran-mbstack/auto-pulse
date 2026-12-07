@@ -17,9 +17,16 @@ from app.schemas.post import (
     PublicParagraphUpdateRequest,
 )
 from app.services.approval import decide_approval
-from app.services.image import build_image_etag, post_has_image, render_post_image, verify_signed_image_signature
-from app.services.image import regenerate_approval_image
+from app.services.image import (
+    build_image_etag,
+    post_has_image,
+    regenerate_approval_image,
+    render_post_image,
+    verify_signed_image_signature,
+)
 from app.services.paragraphs import apply_paragraph_edits, build_paragraph_items
+from app.services.post_images import post_has_real_image
+from app.services.storage import StorageError, get_storage_backend
 
 # DAY 6: rate limit these routes
 router = APIRouter(prefix="/public/approvals", tags=["public-approvals"])
@@ -93,7 +100,7 @@ def get_public_approval(
         timezone=tz_str,
         publish_at=post.publish_at.isoformat() if post.publish_at else None,
         expires_at=approval.expires_at.isoformat(),
-        has_image=post_has_image(post.image_spec),
+        has_image=post_has_real_image(post) or post_has_image(post.image_spec),
         media_format=getattr(post, "media_format", None) or "text_only",
         image_alt_text=(post.image_spec or {}).get("alt_text"),
         paragraphs=paragraph_items,
@@ -115,6 +122,17 @@ def get_public_approval_image(
         )
 
     _, post, _ = get_approval_and_post_by_token(db, token)
+    if post_has_real_image(post) and post.image_key:
+        try:
+            png_data = get_storage_backend().get(post.image_key)
+            return Response(
+                content=png_data,
+                media_type="image/png",
+                headers={"Cache-Control": "no-store"},
+            )
+        except StorageError:
+            pass
+
     if not post_has_image(post.image_spec):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

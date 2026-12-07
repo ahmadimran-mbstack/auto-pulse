@@ -24,15 +24,20 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { LimitMeter } from "@/components/app/ProgressBars";
 import {
   ApiClientError,
+  getPlaygroundImageConfig,
   getPlaygroundRunEvents,
   type RunEventItem,
   type RunEventsResponse,
 } from "@/lib/api";
 import { customizationKeys, getCompiledContext } from "@/lib/customization";
+import type { BrandWarning } from "@/types/posts";
 import {
   invalidateEntitlements,
   queryKeys,
@@ -52,6 +57,27 @@ export interface AgentDraftMetadata {
   image_headline?: string;
   sources?: unknown[];
   first_comment?: string;
+  post_id?: string;
+  image_status?: string;
+}
+
+const GENERATE_IMAGE_STORAGE_KEY = "autopulse_playground_generate_image";
+
+const WHILE_YOU_WAIT_TIPS = [
+  "Short paragraphs (1–2 lines) are much easier to read on a phone.",
+  "Lead with a specific observation or mistake rather than a broad summary.",
+  "One clear takeaway per post beats three competing ideas.",
+  "Concrete examples and real constraints make your point believable.",
+  "Write the way you explain something to one smart colleague, not a stage.",
+  "End with a genuine question you actually want people to answer.",
+  "Put external links in the first comment instead of the main post when you can.",
+  "Cut warm-up sentences at the top — start right at sentence two.",
+];
+
+function formatElapsedTimer(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
 interface AgentPlaygroundProps {
@@ -88,11 +114,17 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   const initialUrlRunId = searchParams.get("run");
 
   const [topicHint, setTopicHint] = React.useState("");
+  const [generateImage, setGenerateImage] = React.useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    const saved = window.localStorage.getItem(GENERATE_IMAGE_STORAGE_KEY);
+    return saved === null ? true : saved === "true";
+  });
   const [runId, setRunId] = React.useState<string | null>(initialUrlRunId);
   const [events, setEvents] = React.useState<RunEventItem[]>([]);
   const [lastSeq, setLastSeq] = React.useState<number>(0);
   const [runStatus, setRunStatus] = React.useState<string | undefined>(undefined);
   const [elapsedSeconds, setElapsedSeconds] = React.useState<number>(0);
+  const [tipIndex, setTipIndex] = React.useState<number>(0);
   const [isTabHidden, setIsTabHidden] = React.useState<boolean>(
     typeof document !== "undefined" ? document.visibilityState === "hidden" : false
   );
@@ -101,6 +133,9 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   const [editorText, setEditorText] = React.useState<string>("");
   const [firstComment, setFirstComment] = React.useState<string>("");
   const [postImageUrl, setPostImageUrl] = React.useState<string | null>(null);
+  const [imageStatus, setImageStatus] = React.useState<string>("none");
+  const [imageAltText, setImageAltText] = React.useState<string | null>(null);
+  const [linkedPostId, setLinkedPostId] = React.useState<string | null>(null);
   const [brandWarning, setBrandWarning] = React.useState<{
     missing: string[];
     message: string;
@@ -131,11 +166,34 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     retry: false,
   });
 
+  const imageConfigQuery = useQuery({
+    queryKey: ["playground-image-config", userId],
+    queryFn: getPlaygroundImageConfig,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const handleToggleGenerateImage = (checked: boolean) => {
+    setGenerateImage(checked);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(GENERATE_IMAGE_STORAGE_KEY, String(checked));
+    }
+  };
+
   const policyMin = contextQuery.data?.compiled?.policy?.length_min ?? 800;
   const policyMax = contextQuery.data?.compiled?.policy?.length_max ?? 1200;
 
+  const hasImageStartedEvt = events.some((e) => e.type === "image_started");
+  const hasImageDoneEvt = events.some(
+    (e) => e.type === "image_completed" || e.type === "image_failed"
+  );
+  const isImageGenerating = Boolean(
+    runId &&
+      (imageStatus === "generating" || (hasImageStartedEvt && !hasImageDoneEvt))
+  );
   const isTerminal = Boolean(runStatus && TERMINAL_STATUSES.has(runStatus));
   const isRunning = Boolean(runId && !isTerminal);
+  const shouldPoll = Boolean(runId && (!isTerminal || isImageGenerating) && !isTabHidden);
 
   React.useEffect(() => {
     if (isTerminal) {
@@ -207,13 +265,21 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     return () => clearInterval(timer);
   }, [isRunning]);
 
+  React.useEffect(() => {
+    if (!isRunning) return;
+    const tipTimer = setInterval(() => {
+      setTipIndex((prev) => (prev + 1) % WHILE_YOU_WAIT_TIPS.length);
+    }, 5000);
+    return () => clearInterval(tipTimer);
+  }, [isRunning]);
+
   const eventsQuery = useQuery<RunEventsResponse>({
     queryKey: ["playground-events", userId, runId, lastSeq],
     queryFn: () => getPlaygroundRunEvents(runId!, lastSeq),
-    enabled: Boolean(userId && runId && !isTerminal && !isTabHidden),
+    enabled: Boolean(userId && shouldPoll),
     refetchIntervalInBackground: false,
     refetchInterval: () => {
-      if (isTerminal || isTabHidden) return false;
+      if (!shouldPoll) return false;
       return elapsedSeconds >= 30 ? 2000 : 1000;
     },
     staleTime: 0,
@@ -222,7 +288,7 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   const { data: runData } = useRunQuery(
     userId,
     runId,
-    Boolean(runId && !isTerminal && !isTabHidden) ? 2000 : false
+    shouldPoll ? 2000 : false
   );
 
   React.useEffect(() => {
@@ -269,6 +335,52 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   }, [userId, runId, runStatus, qc]);
 
   React.useEffect(() => {
+    const imgStarted = events.find((e) => e.type === "image_started");
+    const imgCompleted = [...events].reverse().find((e) => e.type === "image_completed");
+    const imgFailed = [...events].reverse().find((e) => e.type === "image_failed");
+
+    if (imgCompleted) {
+      const p = (imgCompleted.payload || {}) as Record<string, unknown>;
+      if (typeof p.image_url === "string" && p.image_url) {
+        setPostImageUrl(p.image_url);
+      }
+      if (typeof p.image_status === "string") {
+        setImageStatus(p.image_status);
+      } else {
+        setImageStatus("ready");
+      }
+      if (typeof p.image_alt_text === "string") {
+        setImageAltText(p.image_alt_text);
+      }
+      if (p.brand_warning) {
+        setBrandWarning(p.brand_warning as BrandWarning);
+      }
+    } else if (imgFailed) {
+      setImageStatus("failed");
+    } else if (imgStarted && imageStatus === "none") {
+      setImageStatus("generating");
+    }
+  }, [events, imageStatus]);
+
+  React.useEffect(() => {
+    if (runData?.post_id) {
+      setLinkedPostId(runData.post_id);
+    }
+    if (runData?.image_status && runData.image_status !== "none") {
+      setImageStatus(runData.image_status);
+    }
+    if (runData?.image_url) {
+      setPostImageUrl(runData.image_url);
+    }
+    if (runData?.image_alt_text) {
+      setImageAltText(runData.image_alt_text);
+    }
+    if (runData?.brand_warning) {
+      setBrandWarning(runData.brand_warning as BrandWarning);
+    }
+  }, [runData]);
+
+  React.useEffect(() => {
     const resultObj =
       (runData?.result as Record<string, unknown> | undefined) ||
       (runData?.best_draft as Record<string, unknown> | undefined);
@@ -280,12 +392,8 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
         : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`;
       setPostImageUrl(resolved);
     }
-    if ("brand_warning" in resultObj) {
-      const bw = resultObj.brand_warning as
-        | { missing: string[]; message: string; action_label: string; action_path: string }
-        | null
-        | undefined;
-      setBrandWarning(bw ?? null);
+    if ("brand_warning" in resultObj && resultObj.brand_warning) {
+      setBrandWarning(resultObj.brand_warning as BrandWarning);
     }
   }, [runData]);
 
@@ -347,10 +455,18 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
 
     setStartError(null);
     try {
-      const res = await createMutation.mutateAsync(topicHint.trim() || undefined);
+      const res = await createMutation.mutateAsync({
+        topic_hint: topicHint.trim() || undefined,
+        generate_image: generateImage,
+      });
       setEvents([]);
       setLastSeq(0);
       setElapsedSeconds(0);
+      setPostImageUrl(null);
+      setImageStatus("none");
+      setImageAltText(null);
+      setLinkedPostId(null);
+      setBrandWarning(null);
       setRunStatus(res.status || "queued");
       setAppliedRunId(null);
       setPendingPost(null);
@@ -434,7 +550,7 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
               <Input
                 id="topic-hint"
                 type="text"
-                placeholder="e.g. Why connection pooling saturates memory before CPU, or SaaS pricing lessons..."
+                placeholder="e.g. Why customers leave after one slow reply, or how to price your service"
                 value={topicHint}
                 onChange={(e) => setTopicHint(e.target.value)}
                 disabled={isRunning || createMutation.isPending}
@@ -457,6 +573,27 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
                   </>
                 )}
               </Button>
+            </div>
+            <div className="flex items-start gap-2.5 pt-1">
+              <Switch
+                id="playground-generate-image"
+                checked={generateImage}
+                onCheckedChange={handleToggleGenerateImage}
+                disabled={isRunning || createMutation.isPending}
+              />
+              <div className="space-y-0.5">
+                <Label
+                  htmlFor="playground-generate-image"
+                  className="text-xs font-medium text-foreground cursor-pointer"
+                >
+                  Generate image
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {typeof imageConfigQuery.data?.median_image_seconds === "number"
+                    ? `Adds about ${imageConfigQuery.data.median_image_seconds} seconds`
+                    : "Adds a little extra time"}
+                </p>
+              </div>
             </div>
             {pgLeft !== null && pgLimit !== null && (
               <p className="text-xs text-muted-foreground tabular-nums">
@@ -614,28 +751,78 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!editorText.trim()}
-                    onClick={() => onUseInComposer(editorText)}
+                    disabled={!editorText.trim() || isImageGenerating}
+                    onClick={() =>
+                      onUseInComposer(editorText, {
+                        topic_title:
+                          ((runData?.trace as Record<string, unknown> | undefined)?.topic_title as
+                            | string
+                            | undefined) || undefined,
+                        image_headline: imageAltText || undefined,
+                        first_comment: firstComment || undefined,
+                        post_id: linkedPostId || runData?.post_id || undefined,
+                        image_status: imageStatus,
+                      })
+                    }
                     className="h-8 text-xs gap-1.5"
                   >
-                    <span>Open in Composer</span>
+                    <span>
+                      {isImageGenerating ? "Waiting for image" : "Open in Composer"}
+                    </span>
                     <ArrowUpRight className="size-4 stroke-[1.75]" />
                   </Button>
                 )}
               </div>
             </CardHeader>
             <CardContent className="p-4 sm:p-5 space-y-4">
-              <Textarea
-                value={editorText}
-                onChange={(e) => setEditorText(e.target.value)}
-                placeholder="Your generated LinkedIn post will appear here, or start typing your own draft..."
-                className="min-h-[360px] resize-y text-sm leading-relaxed bg-card border-border focus-visible:ring-1"
-              />
-              <LimitMeter
-                current={editorText.length}
-                min={policyMin}
-                max={policyMax}
-              />
+              {isRunning && !editorText.trim() ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>
+                      {events.length > 0
+                        ? events[events.length - 1].message
+                        : "Starting writing agents..."}
+                    </span>
+                    <span className="tabular-nums font-medium text-foreground">
+                      {formatElapsedTimer(elapsedSeconds)}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    <Skeleton className="h-4 w-3/4" />
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-5/6" />
+                    <Skeleton className="h-4 w-2/3" />
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-4/5" />
+                  </div>
+                  {generateImage && (
+                    <Skeleton className="h-40 w-40 rounded-md" />
+                  )}
+                  <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1">
+                    <p className="text-xs font-medium text-foreground">While you wait</p>
+                    <p className="text-xs text-muted-foreground">
+                      {WHILE_YOU_WAIT_TIPS[tipIndex]}
+                    </p>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    You can leave this page — your post will keep running and save to Drafts.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4 transition-opacity duration-500 motion-reduce:transition-none">
+                  <Textarea
+                    value={editorText}
+                    onChange={(e) => setEditorText(e.target.value)}
+                    placeholder="Your generated LinkedIn post will appear here, or start typing your own draft..."
+                    className="min-h-[360px] resize-y text-sm leading-relaxed bg-card border-border focus-visible:ring-1"
+                  />
+                  <LimitMeter
+                    current={editorText.length}
+                    min={policyMin}
+                    max={policyMax}
+                  />
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -653,7 +840,7 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
             </div>
           )}
 
-          {postImageUrl && (
+          {(isImageGenerating || postImageUrl) && (
             <Card className="border border-border bg-card shadow-none rounded-lg">
               <CardHeader className="p-4 sm:p-5 pb-3 border-b border-border flex flex-row items-center justify-between gap-2 space-y-0">
                 <div className="flex items-center gap-2">
@@ -662,13 +849,24 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
                     Post image
                   </CardTitle>
                 </div>
+                {imageStatus === "fallback_layout" && (
+                  <span className="text-xs text-muted-foreground">Simple layout</span>
+                )}
               </CardHeader>
               <CardContent className="p-4 sm:p-5">
-                <img
-                  src={postImageUrl}
-                  alt="Generated post visual"
-                  className="w-full max-w-[420px] rounded-md border border-border object-contain"
-                />
+                {isImageGenerating && !postImageUrl ? (
+                  <div className="space-y-2">
+                    <Skeleton className="h-[260px] w-[260px] rounded-md" />
+                    <p className="text-xs text-muted-foreground">Creating your image...</p>
+                  </div>
+                ) : postImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={postImageUrl}
+                    alt={imageAltText || "Generated post visual"}
+                    className="w-full max-w-[420px] rounded-md border border-border object-contain"
+                  />
+                ) : null}
               </CardContent>
             </Card>
           )}

@@ -42,6 +42,13 @@ from app.services.image import (
     render_post_image,
     render_profile_card_export,
 )
+from app.services.post_images import (
+    get_post_image_urls,
+    normalize_image_status,
+    post_has_real_image,
+    reconcile_stale_image,
+)
+from app.services.storage import StorageError, get_storage_backend
 from app.services.pipeline import execute_pipeline
 from app.services.prompts import PROMPT_VERSION
 from app.services.search import get_search_adapter
@@ -168,6 +175,9 @@ def list_posts(
                 expires_at=appr.expires_at.isoformat() if appr.expires_at else None,
                 decided_at=appr.decided_at.isoformat() if appr.decided_at else None,
             )
+        reconcile_stale_image(p)
+        urls = get_post_image_urls(p)
+        img_status = normalize_image_status(p.image_status)
         items.append(
             PostListItem(
                 id=p.id,
@@ -185,7 +195,11 @@ def list_posts(
                 ai_score=p.ai_score,
                 needs_review=p.needs_review,
                 topic=None,
-                has_image=post_has_image(p.image_spec),
+                has_image=post_has_real_image(p) or post_has_image(p.image_spec),
+                image_url=urls["image_url"],
+                thumb_url=urls["thumb_url"],
+                image_status=img_status,
+                image_alt_text=p.image_alt_text,
             )
         )
 
@@ -270,6 +284,11 @@ def get_post(
             decided_at=approval.decided_at.isoformat() if approval.decided_at else None,
         )
 
+    reconcile_stale_image(p)
+    urls = get_post_image_urls(p)
+    img_status = normalize_image_status(p.image_status)
+    brand_warning = p.image_spec.get("brand_warning") if isinstance(p.image_spec, dict) else None
+
     profile_card_info = None
     if is_profile_card_spec(p.image_spec):
         short_side = p.image_spec.get("profile_photo_short_side_px")
@@ -302,7 +321,12 @@ def get_post(
         topic=p.topic_label or p.topic_title,
         topic_label=p.topic_label,
         key_facts=p.key_facts,
-        has_image=post_has_image(p.image_spec),
+        has_image=post_has_real_image(p) or post_has_image(p.image_spec),
+        image_url=urls["image_url"],
+        thumb_url=urls["thumb_url"],
+        image_status=img_status,
+        image_alt_text=p.image_alt_text,
+        brand_warning=brand_warning,
         image_kind=(
             p.image_spec.get("kind") if isinstance(p.image_spec, dict) else None
         ),
@@ -669,6 +693,42 @@ def publish_draft_post_now(
             "code": err_code or "publish_failed",
             "message": err_detail or "Failed to publish post to LinkedIn.",
         },
+    )
+
+
+# GET /posts/{id}/image/file: stream stored PNG image bytes after ownership check
+@router.get("/{post_id}/image/file")
+def get_post_image_file(
+    post_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    p = post_repo.get_caller_post(db=db, user_id=user.id, post_id=post_id)
+    if not p:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail={"code": "not_found", "message": "Post not found"},
+        )
+
+    reconcile_stale_image(p)
+    if not post_has_real_image(p) or not p.image_key:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail={"code": "no_image", "message": "Post has no generated image"},
+        )
+
+    try:
+        png_bytes = get_storage_backend().get(p.image_key)
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail={"code": "no_image", "message": "Image file not found"},
+        ) from exc
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 

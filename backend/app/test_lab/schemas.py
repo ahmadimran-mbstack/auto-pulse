@@ -4,10 +4,13 @@ import datetime
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
+from app.schemas.post import BrandWarning
+
 
 class TestLabCreateRequest(BaseModel):
     topic_hint: Optional[str] = Field(default=None, max_length=500)
     dry_run: bool = False
+    generate_image: Optional[bool] = None
     generate_at: datetime.datetime
     approve_at: datetime.datetime
     upload_at: datetime.datetime
@@ -30,6 +33,11 @@ class TestLabPostPreview(BaseModel):
     first_comment: Optional[str] = None
     approval_decision: Optional[str] = None
     external_url: Optional[str] = None
+    image_url: Optional[str] = None
+    thumb_url: Optional[str] = None
+    image_status: str = "none"
+    image_alt_text: Optional[str] = None
+    brand_warning: Optional[BrandWarning] = None
 
 
 class TestLabStepErrorDetail(BaseModel):
@@ -45,6 +53,7 @@ class TestLabRunResponse(BaseModel):
     status: str
     topic_hint: Optional[str] = None
     dry_run: bool
+    generate_image: bool = False
     generate_at: datetime.datetime
     approve_at: datetime.datetime
     upload_at: datetime.datetime

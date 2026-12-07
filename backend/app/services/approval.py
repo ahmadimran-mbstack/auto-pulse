@@ -157,6 +157,7 @@ def request_approval(
     if to_email:
         try:
             from app.services.image import post_has_image
+            from app.services.post_images import post_has_real_image
             send_approval_email(
                 to_email=to_email,
                 display_name=display_name,
@@ -170,7 +171,7 @@ def request_approval(
                 needs_review=getattr(post, "needs_review", False),
                 first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
                 publish_notice=publish_notice,
-                has_image=post_has_image(getattr(post, "image_spec", None)),
+                has_image=post_has_real_image(post) or post_has_image(getattr(post, "image_spec", None)),
                 image_alt_text=(getattr(post, "image_spec", None) or {}).get("alt_text"),
                 can_regenerate=getattr(post, "media_format", None) == "ai_image",
             )

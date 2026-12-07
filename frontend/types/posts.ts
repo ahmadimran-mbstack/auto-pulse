@@ -17,6 +17,13 @@ export interface PostSource {
   published_at: string | null;
 }
 
+export interface BrandWarning {
+  missing: string[];
+  message: string;
+  action_label: string;
+  action_path: string;
+}
+
 export interface PostApprovalItem {
   state: "pending" | "approved" | "rejected" | "expired";
   expires_at?: string | null;
@@ -39,6 +46,10 @@ export interface PostListItem {
   created_at: string;
   approval?: PostApprovalItem | null;
   has_image?: boolean;
+  image_url?: string | null;
+  thumb_url?: string | null;
+  image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_alt_text?: string | null;
 }
 
 export interface PaginatedPosts {
@@ -86,6 +97,11 @@ export interface PostDetail {
   approval?: PostApprovalItem | null;
   publications?: PostPublicationItem[];
   has_image?: boolean;
+  image_url?: string | null;
+  thumb_url?: string | null;
+  image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_alt_text?: string | null;
+  brand_warning?: BrandWarning | null;
   image_kind?: string | null;
   profile_card?: ProfileCardExportInfo | null;
 }
@@ -206,6 +222,12 @@ export interface RunResponse {
   error_reason?: string | null;
   trace?: AgentTrace | null;
   agent_trace?: AgentTrace | null;
+  post_id?: string | null;
+  image_url?: string | null;
+  thumb_url?: string | null;
+  image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_alt_text?: string | null;
+  brand_warning?: BrandWarning | { missing: string[]; message: string; action_label: string; action_path: string } | null;
   result?: {
     post_text?: string;
     caption?: string;

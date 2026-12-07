@@ -45,9 +45,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useUser } from "@/components/providers/user-provider";
+import { fetchPostImageFileBlob } from "@/lib/api";
 import {
   usePostDetailQuery,
-  usePostImageQuery,
   useSubmitDecisionMutation,
   useRetryPublicationMutation,
   useDeletePostMutation,
@@ -91,13 +91,17 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
     refetch,
   } = usePostDetailQuery(user.id, id);
 
-  const hasImage = post?.has_image !== false;
+  const hasGeneratedImage =
+    Boolean(post?.image_url) ||
+    post?.image_status === "ready" ||
+    post?.image_status === "fallback_layout";
+  const hasImage = hasGeneratedImage;
 
-  const {
-    data: imageBlob,
-    isLoading: imageLoading,
-    isError: imageError,
-  } = usePostImageQuery(user.id, id, 480, Boolean(post && hasImage));
+  const [blobImageUrl, setBlobImageUrl] = React.useState<string | null>(null);
+  const [imageError, setImageError] = React.useState(false);
+
+  const shouldFetchImage = Boolean(post && hasGeneratedImage && !post.image_url);
+  const imageLoading = shouldFetchImage && !blobImageUrl && !imageError;
 
   const isProfileCard = post?.image_kind === "profile_card";
   const [exportPreset, setExportPreset] = React.useState<"linkedin_4x5" | "linkedin_square">("linkedin_4x5");
@@ -136,24 +140,29 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [isProfileCard, post?.id, exportPreset, post]);
-  // Convert image blob to local object URL
-  const [imageUrl, setImageUrl] = React.useState<string | null>(null);
   React.useEffect(() => {
-    if (!imageBlob) return;
+    if (!shouldFetchImage) return;
 
     let active = true;
-    const url = URL.createObjectURL(imageBlob);
-    Promise.resolve().then(() => {
-      if (active) {
-        setImageUrl(url);
-      }
-    });
+    let createdUrl: string | null = null;
+
+    fetchPostImageFileBlob(id)
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setBlobImageUrl(createdUrl);
+      })
+      .catch(() => {
+        if (!active) return;
+        setImageError(true);
+      });
 
     return () => {
       active = false;
-      URL.revokeObjectURL(url);
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [imageBlob]);
+  }, [shouldFetchImage, id]);
+  const imageUrl = post?.image_url || blobImageUrl;
 
   // Mutations
   const decisionMutation = useSubmitDecisionMutation(user.id);
@@ -186,10 +195,9 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
   }
 
   if (postError || !post) {
-    const isNotFound =
-      (error instanceof ApiClientError && error.status === 404) || !post;
+    const isNotFound = error instanceof ApiClientError && error.status === 404;
     return (
-      <div className="p-6 md:p-8 space-y-4 max-w-lg mx-auto">
+      <div className="flex min-h-[calc(100dvh-3.5rem)] w-full max-w-lg mx-auto flex-col items-center justify-center space-y-4 p-6 md:p-8">
         <ErrorState
           title={isNotFound ? "Post not found" : "Something went wrong"}
           message={
@@ -600,7 +608,7 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
         {/* Left Column: PostPreview */}
         <div className="lg:col-span-7 space-y-4">
           <PostPreview
-            imageAlt={post.topic_title}
+            imageAlt={post.image_alt_text || post.topic_title}
             caption={post.caption}
             hashtags={post.hashtags}
             imageUrl={isProfileCard ? previewUrl : hasImage ? imageUrl : null}

@@ -25,7 +25,7 @@ import {
   ArrowUpDownIcon,
   SendIcon,
   Trash2Icon,
-  FileTextIcon,
+  ImageIcon,
 } from "lucide-react";
 import { PublishDraftDialog } from "@/components/app/PublishDraftDialog";
 import { DeletePostDialog } from "@/components/app/DeletePostDialog";
@@ -33,7 +33,6 @@ import { PageHeader } from "@/components/app/PageHeader";
 import { EmptyState } from "@/components/app/EmptyState";
 import { ErrorState } from "@/components/app/ErrorState";
 import { StatusBadge } from "@/components/app/StatusBadge";
-import { PostThumbnail } from "@/components/app/PostThumbnail";
 import { PlatformLabel } from "@/components/app/PlatformLabel";
 import { PostsSkeleton } from "@/components/app/PostsSkeleton";
 import { Button } from "@/components/ui/button";
@@ -274,17 +273,18 @@ export function PostsClient({ user }: PostsClientProps) {
                 className="flex items-center gap-3 min-w-0 w-full cursor-pointer group"
                 onClick={() => handleOpenQuickView(post)}
               >
-                {/* 40px Circular Avatar or placeholder so every row aligns */}
-                <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
-                  {post.has_image !== false ? (
-                    <PostThumbnail
-                      postId={post.id}
-                      alt={post.topic_title}
-                      width={240}
-                      className="size-full object-cover rounded-full group-hover:scale-105 transition-transform duration-200"
+                {/* Fixed 40x40 square thumbnail or neutral placeholder so every row aligns */}
+                <div className="size-10 rounded-lg border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
+                  {post.thumb_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={post.thumb_url}
+                      alt={post.image_alt_text || post.topic_title}
+                      loading="lazy"
+                      className="size-10 object-cover group-hover:scale-105 transition-transform duration-200 motion-reduce:transition-none"
                     />
                   ) : (
-                    <FileTextIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                    <ImageIcon className="size-4 text-muted-foreground opacity-60" aria-hidden="true" />
                   )}
                 </div>
 
@@ -680,16 +680,17 @@ export function PostsClient({ user }: PostsClientProps) {
                   </div>
 
                   <div className="flex items-center gap-3">
-                    <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
-                      {post.has_image !== false ? (
-                        <PostThumbnail
-                          postId={post.id}
-                          alt={post.topic_title}
-                          width={240}
-                          className="size-full object-cover rounded-full"
+                    <div className="size-10 rounded-lg border border-border bg-muted overflow-hidden shrink-0 flex items-center justify-center">
+                      {post.thumb_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={post.thumb_url}
+                          alt={post.image_alt_text || post.topic_title}
+                          loading="lazy"
+                          className="size-10 object-cover"
                         />
                       ) : (
-                        <FileTextIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                        <ImageIcon className="size-4 text-muted-foreground opacity-60" aria-hidden="true" />
                       )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">

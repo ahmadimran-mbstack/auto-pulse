@@ -96,6 +96,18 @@ class Post(Base):
     # Specs required to render the square image on demand
     image_spec: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
+    # Generated post image storage & Slack upload metadata
+    image_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    image_thumb_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    image_status: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True, server_default=text("'none'")
+    )
+    image_alt_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    image_log_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    slack_file_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # Scheduled publication timestamp in UTC (also serves as approval deadline)
     publish_at: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True

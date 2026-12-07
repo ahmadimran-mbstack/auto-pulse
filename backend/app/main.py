@@ -284,6 +284,10 @@ def cleanup_orphan_runs_on_startup():
         with SessionLocal() as db:
             cleaned = cleanup_interrupted_runs_on_startup(db, settings.BOOT_ID)
             logger.info(f"Startup sweep of orphan runs completed (cleaned: {cleaned}, boot_id: {settings.BOOT_ID})")
+        from app.services.post_images import sweep_stale_images
+        stale_images = sweep_stale_images()
+        if stale_images:
+            logger.info(f"Startup sweep marked {stale_images} stale generating image(s) as failed")
     except Exception as exc:
         logger.warning(f"Failed to cleanup orphan runs on startup: {exc}")
 
@@ -316,6 +320,11 @@ def _run_reaper_cycle():
             reap_stale_customization_jobs(db)
         except Exception as exc:
             logger.debug(f"Customization reaper warning: {exc}")
+    try:
+        from app.services.post_images import sweep_stale_images
+        sweep_stale_images()
+    except Exception as exc:
+        logger.debug(f"Stale image reaper warning: {exc}")
 
 
 @app.on_event("startup")

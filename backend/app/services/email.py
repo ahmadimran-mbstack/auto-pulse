@@ -469,7 +469,6 @@ def render_approval_email(
         f"{notice_line}{review_notice_plain}\n\n"
         f"Topic: {topic_title}\n\n"
         f"Caption:\n{caption}{first_comment_plain}\n\n"
-        f"Image QA Score: {dummy_qa_score} / 100 (Passed · Preview)\n\n"
         f"Approve: {approve_action_url}\n"
         f"Reject: {reject_action_url}\n"
         f"{regenerate_plain}\n"

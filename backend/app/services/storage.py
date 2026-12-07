@@ -20,7 +20,11 @@ class StorageBackend(Protocol):
     def get(self, key: str) -> bytes: ...
     def delete(self, key: str) -> None: ...
     def presigned_get(
-        self, key: str, expires_in: int = 300, filename: Optional[str] = None
+        self,
+        key: str,
+        expires_in: int = 300,
+        filename: Optional[str] = None,
+        inline: bool = False,
     ) -> Optional[str]: ...
     def delete_prefix(self, prefix: str) -> int: ...
 
@@ -56,7 +60,11 @@ class LocalStorageBackend:
             target.unlink()
 
     def presigned_get(
-        self, key: str, expires_in: int = 300, filename: Optional[str] = None
+        self,
+        key: str,
+        expires_in: int = 300,
+        filename: Optional[str] = None,
+        inline: bool = False,
     ) -> Optional[str]:
         return None
 
@@ -133,14 +141,19 @@ class S3StorageBackend:
             logger.warning(f"Best-effort S3 delete failed for {key}: {exc}")
 
     def presigned_get(
-        self, key: str, expires_in: int = 300, filename: Optional[str] = None
+        self,
+        key: str,
+        expires_in: int = 300,
+        filename: Optional[str] = None,
+        inline: bool = False,
     ) -> Optional[str]:
         params = {"Bucket": self.bucket, "Key": key}
+        disposition = "inline" if inline else "attachment"
         if filename:
             safe_name = filename.replace('"', "")
-            params["ResponseContentDisposition"] = f'attachment; filename="{safe_name}"'
+            params["ResponseContentDisposition"] = f'{disposition}; filename="{safe_name}"'
         else:
-            params["ResponseContentDisposition"] = "attachment"
+            params["ResponseContentDisposition"] = disposition
         try:
             return self.client.generate_presigned_url(
                 "get_object", Params=params, ExpiresIn=expires_in
