@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Calendar, Layers, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { DialogCallout, StandardDialog } from "@/components/admin/shared";
+import { CopyButton, DialogCallout, StandardDialog } from "@/components/admin/shared";
 import {
   AdminModalField,
   FieldGrid,
@@ -301,13 +301,22 @@ function UserDeleteModalInner({
         required
         error={emailMismatch ? "Email confirmation does not match." : undefined}
       >
-        <Input
-          ref={confirmEmailRef}
-          id="modal-confirm-email"
-          placeholder={userEmail}
-          value={confirmEmail}
-          onChange={(e) => setConfirmEmail(e.target.value)}
-        />
+        <div className="relative">
+          <Input
+            ref={confirmEmailRef}
+            id="modal-confirm-email"
+            placeholder={userEmail}
+            value={confirmEmail}
+            onChange={(e) => setConfirmEmail(e.target.value)}
+            className="pr-10"
+          />
+          <CopyButton
+            value={userEmail}
+            label="Copy email"
+            toastLabel="Email copied"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2"
+          />
+        </div>
       </AdminModalField>
 
       <AdminModalField label="Reason" htmlFor="modal-delete-reason" required>

@@ -16,25 +16,44 @@ export default function AuthCallbackPage() {
   useEffect(() => {
     let active = true;
 
-    fetchMeWithSessionToken()
-      .then(async (res) => {
+    const params =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : new URLSearchParams();
+    const urlError = params.get("error");
+    if (urlError) {
+      router.replace(`/auth/sign-in?error=${encodeURIComponent(urlError)}`);
+      return () => {
+        active = false;
+      };
+    }
+
+    async function resolveSession() {
+      let res = await fetchMeWithSessionToken();
+      if (!res.ok && !res.suspended) {
+        await new Promise((r) => setTimeout(r, 400));
         if (!active) return;
-        if (res.ok) {
-          queryClient.setQueryData(queryKeys.me(res.me.id), res.me);
-          router.replace(getPostAuthRoute(res.me));
-          return;
-        }
-        if (res.suspended) {
-          await performSuspendedSignOut(() => queryClient.clear());
-          if (!active) return;
-          router.replace("/auth/sign-in?error=suspended");
-          return;
-        }
-        router.replace("/auth/sign-in");
-      })
-      .catch(() => {
-        if (active) router.replace("/auth/sign-in");
-      });
+        res = await fetchMeWithSessionToken();
+      }
+      if (!active) return;
+
+      if (res.ok) {
+        queryClient.setQueryData(queryKeys.me(res.me.id), res.me);
+        router.replace(getPostAuthRoute(res.me));
+        return;
+      }
+      if (res.suspended) {
+        await performSuspendedSignOut(() => queryClient.clear());
+        if (!active) return;
+        router.replace("/auth/sign-in?error=suspended");
+        return;
+      }
+      router.replace("/auth/sign-in?error=oauth_callback_failed");
+    }
+
+    resolveSession().catch(() => {
+      if (active) router.replace("/auth/sign-in?error=oauth_callback_failed");
+    });
 
     return () => {
       active = false;
