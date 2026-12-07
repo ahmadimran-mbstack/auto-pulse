@@ -1,6 +1,8 @@
 import datetime
 import hashlib
+import logging
 import uuid
+from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -16,11 +18,13 @@ from app.schemas.post import (
 )
 from app.services.approval import decide_approval
 from app.services.image import build_image_etag, post_has_image, render_post_image, verify_signed_image_signature
+from app.services.image import regenerate_approval_image
 from app.services.paragraphs import apply_paragraph_edits, build_paragraph_items
 
 # DAY 6: rate limit these routes
 router = APIRouter(prefix="/public/approvals", tags=["public-approvals"])
 posts_public_router = APIRouter(prefix="/public/posts", tags=["public-posts"])
+logger = logging.getLogger(__name__)
 
 
 # Dependency to inject required security headers on public approval responses
@@ -91,6 +95,7 @@ def get_public_approval(
         expires_at=approval.expires_at.isoformat(),
         has_image=post_has_image(post.image_spec),
         media_format=getattr(post, "media_format", None) or "text_only",
+        image_alt_text=(post.image_spec or {}).get("alt_text"),
         paragraphs=paragraph_items,
     )
 
@@ -140,6 +145,60 @@ def get_public_approval_image(
             "X-Robots-Tag": "noindex",
         },
     )
+
+
+# POST /public/approvals/{token}/regenerate: regenerate a pending character image
+@router.post("/{token}/regenerate", dependencies=[Depends(set_public_security_headers)])
+def post_public_approval_regenerate(
+    token: str,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    approval, post, token_hash = get_approval_and_post_by_token(db, token)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    if approval.decision is not None or post.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "already_decided", "message": "This post is no longer pending approval"},
+        )
+    if approval.expires_at <= now_utc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"code": "expired", "message": "The approval deadline has passed"},
+        )
+    if getattr(post, "media_format", None) != "ai_image":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "no_character_image", "message": "This post has no character image to regenerate"},
+        )
+
+    from app.core.limiter import is_rate_limited
+
+    if is_rate_limited(f"approval_regenerate:{token_hash[:16]}", max_requests=3, window_seconds=60):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": "rate_limited", "message": "Please wait before trying again"},
+        )
+
+    try:
+        result = regenerate_approval_image(post, db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "regeneration_limit", "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        logger.error("Approval image regeneration failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"code": "regeneration_failed", "message": "Could not regenerate the image"},
+        ) from exc
+
+    return {
+        "status": result["status"],
+        "media_format": result["media_format"],
+        "has_image": post_has_image(post.image_spec),
+        "image_alt_text": (post.image_spec or {}).get("alt_text"),
+    }
 
 
 # PATCH /public/approvals/{token}/paragraphs: remove or restore paragraphs while approval is pending
@@ -212,6 +271,7 @@ def patch_public_approval_paragraphs(
         expires_at=approval.expires_at.isoformat(),
         has_image=post_has_image(post.image_spec),
         media_format=getattr(post, "media_format", None) or "text_only",
+        image_alt_text=(post.image_spec or {}).get("alt_text"),
         paragraphs=[ParagraphItem(**item) for item in edit_res["paragraphs"]],
     )
 

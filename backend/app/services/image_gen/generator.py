@@ -38,6 +38,7 @@ from app.services.image_gen.overlay import (
     run_illustration_checks,
 )
 from app.services.image_gen.prompt_builder import (
+    build_character_illustration_prompt,
     build_illustration_prompt,
     build_image_prompt,
     compute_illustration_cache_key,
@@ -66,6 +67,7 @@ def generate_post_image(
     text_model: Optional[Any] = None,
     openai_client: Optional[Any] = None,
     regenerate: bool = False,
+    character_description: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Single public function for generating a post image.
 
@@ -79,7 +81,7 @@ def generate_post_image(
     brand = brand_details or {}
     safe_post = re.sub(r"[^a-zA-Z0-9_-]", "_", str(post_id or "img"))[:48]
 
-    if template == "brand_layout":
+    if template in ("brand_layout", "character", "text_card"):
         return _generate_brand_layout_image(
             post_text=post_text,
             user_id=user_id,
@@ -94,6 +96,9 @@ def generate_post_image(
             text_model=text_model,
             openai_client=openai_client,
             regenerate=regenerate,
+            character_mode=template == "character",
+            text_card_only=template == "text_card",
+            character_description=character_description,
         )
 
     def _return_fallback(
@@ -102,6 +107,7 @@ def generate_post_image(
         attempts: int = 1,
         is_mock: bool = False,
         log_event: bool = True,
+        log_cost_usd: Optional[float] = None,
     ) -> Dict[str, Any]:
         try:
             card_path = draw_fallback_card(
@@ -121,7 +127,7 @@ def generate_post_image(
                         "size": size,
                         "input_tokens": 0,
                         "output_tokens": 0,
-                        "cost_usd": cost_usd,
+                        "cost_usd": cost_usd if log_cost_usd is None else log_cost_usd,
                         "attempt": attempts,
                         "status": "fallback_card",
                         "failure_reason": reason,
@@ -247,6 +253,7 @@ def generate_post_image(
         client = OpenAI(api_key=api_key)
 
     total_cost_spent = 0.0
+    logged_cost_spent = 0.0
     last_reason = "unknown_error"
 
     for attempt in range(1, max_attempts + 1):
@@ -260,6 +267,7 @@ def generate_post_image(
                 cost_usd=total_cost_spent,
                 attempts=attempt,
                 is_mock=False,
+                log_cost_usd=max(0.0, total_cost_spent - logged_cost_spent),
             )
 
         try:
@@ -293,6 +301,7 @@ def generate_post_image(
                     },
                     db=db,
                 )
+                logged_cost_spent += call_cost
                 continue
 
             GENERATED_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -360,6 +369,7 @@ def generate_post_image(
                 },
                 db=db,
             )
+            logged_cost_spent += call_cost
         except Exception as exc:
             last_reason = f"openai_error: {type(exc).__name__}"
             logger.warning(f"OpenAI image attempt {attempt} failed for post_id={post_id}: {last_reason}")
@@ -405,8 +415,11 @@ def _generate_brand_layout_image(
     text_model: Optional[Any] = None,
     openai_client: Optional[Any] = None,
     regenerate: bool = False,
+    character_mode: bool = False,
+    text_card_only: bool = False,
+    character_description: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Parts 1-4 unified pipeline: brand_kit -> content_extractor -> 3D illustration -> Pillow composer."""
+    """Build a branded text card or a flat-vector illustration in the brand layout."""
     model = IMAGE_MODEL
     quality = IMAGE_QUALITY
     size = IMAGE_SIZE
@@ -427,10 +440,17 @@ def _generate_brand_layout_image(
         is_mock: bool,
         used_fallback_layout: bool,
         log_event: bool = True,
+        log_cost_usd: Optional[float] = None,
     ) -> Dict[str, Any]:
         GENERATED_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
         out_path = GENERATED_IMAGES_DIR / f"{'mock' if is_mock else 'live'}_{safe_post}.png"
-        compose_post_image(content=content, brand_kit=brand_kit, illustration_path=ill_path, output_path=out_path)
+        compose_post_image(
+            content=content,
+            brand_kit=brand_kit,
+            illustration_path=ill_path,
+            output_path=out_path,
+            character_layout=character_mode,
+        )
         log_reason = f"used_fallback_layout:{reason}" if (used_fallback_layout and reason) else ("used_fallback_layout" if used_fallback_layout else reason)
         if log_event:
             log_image_event(
@@ -442,7 +462,7 @@ def _generate_brand_layout_image(
                     "size": size,
                     "input_tokens": 0,
                     "output_tokens": 0,
-                    "cost_usd": cost_usd,
+                    "cost_usd": cost_usd if log_cost_usd is None else log_cost_usd,
                     "attempt": attempts,
                     "status": status_val,
                     "failure_reason": log_reason,
@@ -461,11 +481,43 @@ def _generate_brand_layout_image(
             "used_fallback_layout": used_fallback_layout,
             "brand_warning": brand_warning,
             "content": content,
+            "alt_text": (
+                f"Flat-vector illustration of {character_description.strip()[:180]}"
+                if character_mode and character_description and not used_fallback_layout
+                else f"Branded post card: {content.get('headline', 'LinkedIn post')}"
+            ),
         }
+
+    content = headline_only_fallback(post_text)
+    if text_card_only:
+        return _compose_and_return(
+            content=content,
+            ill_path=None,
+            status_val="ok",
+            reason="text_card",
+            cost_usd=0.0,
+            attempts=0,
+            is_mock=True,
+            used_fallback_layout=False,
+        )
+
+    if character_mode:
+        from app.services.format_selector import inspect_character_intent
+
+        if inspect_character_intent(user_prompt=character_description or "")["named_identity_reference"]:
+            return _compose_and_return(
+                content=content,
+                ill_path=None,
+                status_val="fallback_layout",
+                reason="blocked_named_identity",
+                cost_usd=0.0,
+                attempts=1,
+                is_mock=not is_image_live(),
+                used_fallback_layout=True,
+            )
 
     # 1. Mock mode (default): zero AI calls, compose layout (b) or (c)
     if not is_image_live():
-        content = headline_only_fallback(post_text)
         return _compose_and_return(
             content=content,
             ill_path=None,
@@ -477,12 +529,12 @@ def _generate_brand_layout_image(
             used_fallback_layout=True,
         )
 
-    # 2. Extract structured content (1 cheap call_llm_prompt + at most 1 repair retry)
-    content = extract_image_content(
-        post_text=post_text,
-        brand_name=str(brand_kit.get("brand_name") or ""),
-        text_model=text_model,
-    )
+    if not character_mode:
+        content = extract_image_content(
+            post_text=post_text,
+            brand_name=str(brand_kit.get("brand_name") or ""),
+            text_model=text_model,
+        )
 
     # 3. Budget guard BEFORE any OpenAI image call
     if get_total_live_spend(db=db) >= budget_cap_usd or get_user_month_spend(user_id=user_id, db=db) >= per_user_monthly_cap_usd:
@@ -513,18 +565,23 @@ def _generate_brand_layout_image(
             "content": content,
         }
 
-    subject = str(content.get("illustration_subject") or "").strip()
+    subject = (
+        " ".join((character_description or "").split())[:220]
+        if character_mode
+        else str(content.get("illustration_subject") or "").strip()
+    )
     if not subject or content.get("used_headline_only_fallback"):
-        return _compose_and_return(
-            content=content,
-            ill_path=None,
-            status_val="fallback_layout",
-            reason="content_fallback_layout_c",
-            cost_usd=0.0,
-            attempts=1,
-            is_mock=False,
-            used_fallback_layout=True,
-        )
+        if not character_mode:
+            return _compose_and_return(
+                content=content,
+                ill_path=None,
+                status_val="fallback_layout",
+                reason="content_fallback_layout_c",
+                cost_usd=0.0,
+                attempts=1,
+                is_mock=False,
+                used_fallback_layout=True,
+            )
 
     # 5. Cache check by hash of (subject, color_name, model, quality, size)
     primary_hex = str(brand_kit.get("primary") or "#2F80FF")
@@ -563,8 +620,13 @@ def _generate_brand_layout_image(
         from openai import OpenAI
         client = OpenAI(api_key=api_key)
 
-    ill_prompt = build_illustration_prompt(subject, primary_hex)
+    ill_prompt = (
+        build_character_illustration_prompt(subject, primary_hex)
+        if character_mode
+        else build_illustration_prompt(subject, primary_hex)
+    )
     total_cost_spent = 0.0
+    logged_cost_spent = 0.0
     last_reason = "unknown_error"
 
     for attempt in range(1, max_attempts + 1):
@@ -580,6 +642,7 @@ def _generate_brand_layout_image(
                 attempts=attempt,
                 is_mock=False,
                 used_fallback_layout=True,
+                log_cost_usd=max(0.0, total_cost_spent - logged_cost_spent),
             )
 
         try:
@@ -604,6 +667,7 @@ def _generate_brand_layout_image(
                     },
                     db=db,
                 )
+                logged_cost_spent += call_cost
                 continue
 
             GENERATED_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -613,7 +677,13 @@ def _generate_brand_layout_image(
             if ok:
                 save_cached_prompt_image(cache_key, str(ill_raw_path))
                 out_path = GENERATED_IMAGES_DIR / f"live_{safe_post}.png"
-                compose_post_image(content=content, brand_kit=brand_kit, illustration_path=str(ill_raw_path), output_path=out_path)
+                compose_post_image(
+                    content=content,
+                    brand_kit=brand_kit,
+                    illustration_path=str(ill_raw_path),
+                    output_path=out_path,
+                    character_layout=character_mode,
+                )
                 log_image_event(
                     {
                         "user_id": user_id, "post_id": post_id, "model": model, "quality": quality, "size": size,
@@ -633,6 +703,11 @@ def _generate_brand_layout_image(
                     "used_fallback_layout": False,
                     "brand_warning": brand_warning,
                     "content": content,
+                    "alt_text": (
+                        f"Flat-vector illustration of {subject[:180]}"
+                        if character_mode
+                        else f"Branded post illustration: {content.get('headline', 'LinkedIn post')}"
+                    ),
                 }
 
             last_reason = check_err or "illustration_check_failed"
@@ -645,8 +720,14 @@ def _generate_brand_layout_image(
                 },
                 db=db,
             )
+            logged_cost_spent += call_cost
         except Exception as exc:
-            last_reason = f"openai_error: {type(exc).__name__}"
+            message = str(exc).lower()
+            last_reason = (
+                "moderation_refusal"
+                if any(term in message for term in ("moderation", "content policy", "safety system", "policy violation", "refused"))
+                else f"openai_error: {type(exc).__name__}"
+            )
             logger.warning(f"OpenAI illustration attempt {attempt} failed: {last_reason}")
             log_image_event(
                 {
@@ -657,6 +738,18 @@ def _generate_brand_layout_image(
                 },
                 db=db,
             )
+            if last_reason == "moderation_refusal":
+                return _compose_and_return(
+                    content=content,
+                    ill_path=None,
+                    status_val="fallback_layout",
+                    reason=last_reason,
+                    cost_usd=total_cost_spent,
+                    attempts=attempt,
+                    is_mock=False,
+                    used_fallback_layout=True,
+                    log_event=False,
+                )
 
     return _compose_and_return(
         content=content,
@@ -667,4 +760,5 @@ def _generate_brand_layout_image(
         attempts=max_attempts,
         is_mock=False,
         used_fallback_layout=True,
+        log_cost_usd=max(0.0, total_cost_spent - logged_cost_spent),
     )

@@ -303,6 +303,12 @@ def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Op
                 gen_run.entry_point = "playground"
                 gen_run.current_step = "succeeded"
                 gen_run.current_node = "succeeded"
+                gen_run.error_code = None
+                gen_run.error_category = None
+                gen_run.error_detail = None
+                gen_run.error_reason = None
+                gen_run.real_error = None
+                gen_run.failed_stage = None
                 gen_run.finished_at = finished_now
                 if gen_run.started_at:
                     gen_run.duration = round((finished_now - gen_run.started_at).total_seconds(), 2)
@@ -320,6 +326,7 @@ def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Op
                 p_run.status = "succeeded"
                 p_run.current_step = "succeeded"
                 p_run.current_node = "succeeded"
+                p_run.error_reason = None
                 p_run.finished_at = finished_now
                 p_run.round = final_state.get("round", 0)
                 p_run.result = final_state.get("draft")

@@ -5,7 +5,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.image_gen.composer import ALLOWED_ICONS, DEFAULT_ICON
 from app.services.llm_client import call_llm_prompt
@@ -32,6 +32,20 @@ class ImageContentOutput(BaseModel):
     illustration_subject: str = Field(description="One simple everyday object, max 6 words, no people/faces/logos/brand names/letters.")
 
 
+class CharacterNeedOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    needs_character: bool
+    confidence: float = Field(ge=0, le=1)
+    reason: str = Field(min_length=1, max_length=240)
+
+
+class CharacterSceneOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scene_description: str = Field(min_length=1, max_length=320)
+
+
 CONTENT_EXTRACT_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -53,9 +67,85 @@ CONTENT_EXTRACT_PROMPT = ChatPromptTemplate.from_messages([
     ),
 ])
 
+CHARACTER_NEED_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "Classify whether this LinkedIn post needs a character illustration. "
+        "Return only the required JSON fields. A person, mascot, persona, or human-driven scene "
+        "leans true; data, lists, how-to, technical tips, quotes, and announcements lean false. "
+        "If the user requests a named real person or a famous/existing fictional character, "
+        "set needs_character=false and begin reason with 'blocked_named_identity'. "
+        "Do not infer a named identity from ordinary roles such as 'a founder' or 'a customer'.",
+    ),
+    (
+        "human",
+        "User image direction:\n<<<DIRECTION>>>\n{user_prompt}\n<<<END_DIRECTION>>>\n\n"
+        "Post category: {category}\n"
+        "Post text:\n<<<POST>>>\n{post_text}\n<<<END_POST>>>",
+    ),
+])
+
+CHARACTER_SCENE_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You write ONE short scene description for a flat-vector editorial illustration of a single "
+        "original character acting out the main idea of a LinkedIn post.\n"
+        "RULES:\n"
+        "- 1 to 2 sentences, at most 40 words.\n"
+        "- Show a concrete action, body posture, one or two simple everyday props, and a simple setting.\n"
+        "- Keep it to ONE anonymous, generic character. Never describe their age, ethnicity, or gender in a way that implies a real person.\n"
+        "- Do NOT name or reference a real person or an existing/famous fictional character or a brand.\n"
+        "- No text, letters, numbers, logos, or watermarks in the scene.\n"
+        "- Avoid vague filler like 'explaining an idea' or 'thinking about the topic'; describe what the character is physically doing.\n"
+        "{repair_note}",
+    ),
+    (
+        "human",
+        "Post headline: {headline}\n"
+        "Post category: {category}\n"
+        "User image direction (may be empty):\n<<<DIRECTION>>>\n{user_direction}\n<<<END_DIRECTION>>>\n\n"
+        "Post text:\n<<<POST>>>\n{post_text}\n<<<END_POST>>>",
+    ),
+])
+
+_SCENE_MIN_WORDS = 5
+_SCENE_MAX_WORDS = 45
+_SCENE_FORBIDDEN_WORDS = {
+    "logo", "logos", "watermark", "watermarks", "text", "caption", "font", "letters",
+}
+
 
 def _word_count(text: str) -> int:
     return len(re.findall(r"\b[\w'-]+\b", text or ""))
+
+
+def _valid_character_scene(description: str) -> bool:
+    """Reject scenes that are too short/long, mention text/logo markers, or name an identity."""
+    desc = (description or "").strip()
+    if not desc:
+        return False
+    words = _word_count(desc)
+    if not (_SCENE_MIN_WORDS <= words <= _SCENE_MAX_WORDS):
+        return False
+    tokens = set(re.findall(r"\b[a-z]+\b", desc.lower()))
+    if tokens & _SCENE_FORBIDDEN_WORDS:
+        return False
+    from app.services.format_selector import inspect_character_intent
+
+    if inspect_character_intent(user_prompt=desc)["named_identity_reference"]:
+        return False
+    return True
+
+
+def _character_scene_fallback(headline: str = "", user_direction: str = "") -> str:
+    """Deterministic scene used when the LLM is unavailable or returns an invalid description."""
+    direction = " ".join((user_direction or "").split())[:120]
+    if direction:
+        return f"a single original character at work illustrating {direction}"
+    anchor = " ".join((headline or "").split())[:120]
+    if anchor:
+        return f"a single original character at work illustrating {anchor}"
+    return "a single original character at work using simple everyday objects"
 
 
 def validate_image_content(out: ImageContentOutput) -> Tuple[bool, List[str]]:
@@ -176,3 +266,200 @@ def extract_image_content(
             logger.warning(f"Image content LLM call failed (attempt {attempt + 1}): {exc}")
 
     return headline_only_fallback(post_text)
+
+
+def classify_character_need(
+    *,
+    user_prompt: str,
+    post_text: str,
+    category: str = "",
+    run_id: Optional[str] = None,
+    text_model: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Classify ambiguous image intent using the fast model and strict response schema."""
+    parsed: CharacterNeedOutput = call_llm_prompt(
+        role="fast",
+        prompt=CHARACTER_NEED_PROMPT,
+        params={
+            "user_prompt": (user_prompt or "")[:500],
+            "post_text": (post_text or "")[:2000],
+            "category": (category or "")[:100],
+        },
+        schema=CharacterNeedOutput,
+        node="character_need_classifier",
+        run_id=run_id,
+        primary_client=text_model,
+    )
+    return parsed.model_dump()
+
+
+def describe_character_scene(
+    *,
+    post_text: str,
+    headline: str = "",
+    category: str = "",
+    user_direction: str = "",
+    run_id: Optional[str] = None,
+    text_model: Optional[Any] = None,
+) -> str:
+    """Write a validated, post-grounded character scene description.
+
+    Falls back to a deterministic description when the model is unavailable or the
+    output fails validation, so callers always get a usable description string.
+    """
+    repair_note = ""
+    for attempt in range(2):
+        try:
+            parsed: CharacterSceneOutput = call_llm_prompt(
+                role="fast",
+                prompt=CHARACTER_SCENE_PROMPT,
+                params={
+                    "post_text": (post_text or "")[:2000],
+                    "headline": (headline or "")[:200],
+                    "category": (category or "")[:100],
+                    "user_direction": (user_direction or "")[:300],
+                    "repair_note": repair_note,
+                },
+                schema=CharacterSceneOutput,
+                node="character_scene_writer",
+                run_id=run_id,
+                primary_client=text_model,
+            )
+            desc = " ".join((parsed.scene_description or "").split())
+            if _valid_character_scene(desc):
+                return desc
+            repair_note = (
+                "REPAIR PREVIOUS ERROR: describe one concrete action with simple props, "
+                "at most 40 words, no names, no text/logos."
+            )
+            logger.warning(f"Character scene failed validation (attempt {attempt + 1}): {desc[:80]!r}")
+        except Exception as exc:
+            repair_note = (
+                "REPAIR PREVIOUS ERROR: return only valid JSON matching the schema."
+            )
+            logger.warning(f"Character scene LLM call failed (attempt {attempt + 1}): {type(exc).__name__}")
+
+    return _character_scene_fallback(headline=headline, user_direction=user_direction)
+
+
+_ICON_KEYWORD_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:e-?commerce|shop\w*|store|retail|cart|revenue|price|sales|money|cost)\b", re.I), "dollar-sign"),
+    (re.compile(r"\b(?:market\w*|growth|metric\w*|analytic\w*|chart|traffic|seo|ads?|funnel)\b", re.I), "bar-chart"),
+    (re.compile(r"\b(?:design\w*|graphic\w*|visual\w*|brand\w*|creative|ui|ux|style)\b", re.I), "sparkles"),
+    (re.compile(r"\b(?:industry|industries|business\w*|company|enterprise|global|market)\b", re.I), "briefcase"),
+    (re.compile(r"\b(?:ai|agent\w*|automat\w*|model\w*|code|coding|tech\w*|system\w*|software)\b", re.I), "cpu"),
+    (re.compile(r"\b(?:fast\w*|speed|time|hour\w*|minute\w*|quick\w*|schedule)\b", re.I), "clock"),
+    (re.compile(r"\b(?:team\w*|user\w*|client\w*|customer\w*|people|community|hire)\b", re.I), "users"),
+    (re.compile(r"\b(?:secur\w*|safe\w*|trust\w*|guard\w*|privacy|protect\w*)\b", re.I), "shield-check"),
+    (re.compile(r"\b(?:launch\w*|scale|boost|win\w*|ahead|future)\b", re.I), "rocket"),
+    (re.compile(r"\b(?:idea\w*|learn\w*|skill\w*|tip\w*|guide|workshop|batch|course)\b", re.I), "lightbulb"),
+)
+_FALLBACK_CARD_ICONS: Tuple[str, ...] = ("zap", "bar-chart", "sparkles", "briefcase")
+_LEADING_KICKER_RE = re.compile(
+    r"^\s*(stop|wait|listen|warning|truth|fact|attention|look|watch)\s*([!?:.])\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
+def pick_icon_for_feature_row(text: str, index: int = 0, used: Optional[set[str]] = None) -> str:
+    """ deterministically map a feature card label to a distinct bundled icon."""
+    used_icons = used if used is not None else set()
+    label = (text or "").strip()
+    for pattern, icon in _ICON_KEYWORD_RULES:
+        if pattern.search(label) and icon in ALLOWED_ICONS and icon not in used_icons:
+            used_icons.add(icon)
+            return icon
+    for candidate in _FALLBACK_CARD_ICONS[index:] + _FALLBACK_CARD_ICONS[:index]:
+        if candidate in ALLOWED_ICONS and candidate not in used_icons:
+            used_icons.add(candidate)
+            return candidate
+    return DEFAULT_ICON
+
+
+def build_profile_poster_copy(
+    *,
+    headline: str,
+    feature_rows: Optional[List[str]] = None,
+    closing_line: str = "",
+    subline: str = "",
+    brand_name: str = "",
+    domain: str = "",
+) -> Dict[str, Any]:
+    """Structure headline, feature rows, and closing CTA into the 5-zone editorial poster spec."""
+    raw = re.sub(r"\s+", " ", (headline or "").strip())
+    kicker = ""
+    remainder = raw
+    m = _LEADING_KICKER_RE.match(raw)
+    if m:
+        kicker = f"{m.group(1).capitalize()}{m.group(2)}"
+        remainder = m.group(3).strip()
+
+    words = remainder.split()
+    if not words:
+        lead_line = "Why you need to master"
+        accent_line = brand_name or "Modern Workflows"
+    elif len(words) <= 3:
+        lead_line = "Why it matters now"
+        accent_line = " ".join(words)
+    else:
+        # Keep the last 2-3 subject words as the serif/accent line (e.g. "Why you need to learn" / "Xen AI Batch?")
+        accent_count = 3 if len(words) >= 6 else 2
+        lead_line = " ".join(words[:-accent_count]).strip()
+        accent_line = " ".join(words[-accent_count:]).strip()
+        if not kicker and re.match(r"^(?:why|how|what|when|don'?t|never|stop)\b", lead_line, re.I):
+            kicker = "Stop!"
+
+    used_icons: set[str] = set()
+    cards: List[Dict[str, str]] = []
+    for idx, row in enumerate((feature_rows or [])[:4]):
+        clean_row = re.sub(r"\s+", " ", str(row or "").strip()).strip(" -•*")
+        if not clean_row:
+            continue
+        if len(clean_row) > 34:
+            clean_row = clean_row[:31].rstrip() + "..."
+        cards.append({
+            "label": clean_row,
+            "icon": pick_icon_for_feature_row(clean_row, idx, used_icons),
+        })
+
+    clean_close = re.sub(r"\s+", " ", (closing_line or "").strip())
+    if not clean_close:
+        subject = re.sub(r"[?!.:,]+$", "", accent_line).strip() or (brand_name or "this shift")
+        clean_close = f"Builders never lose the game of {subject}."
+
+    # Pick 1 punchy contrast word (action verbs prioritized over adverbs) to highlight in the closing punchline
+    highlight_word = ""
+    contrast_priority = ("lose", "replace", "replaced", "fail", "miss", "behind", "win", "stop", "never", "fast")
+    bare_tokens = [w.strip(".,!?;:'\"").lower() for w in clean_close.split()]
+    for cand in contrast_priority:
+        if cand in bare_tokens:
+            highlight_word = cand
+            break
+    if not highlight_word:
+        close_words = [w.strip(".,!?;:'\"") for w in clean_close.split() if len(w.strip(".,!?;:'\"")) >= 3]
+        if len(close_words) >= 2:
+            highlight_word = close_words[len(close_words) // 2].lower()
+
+    raw_sub_lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in (subline or "").splitlines() if ln.strip()]
+    clean_sub = "\n".join(raw_sub_lines[:2])
+    brand_cta = brand_name or domain
+    if not clean_sub:
+        if brand_cta:
+            clean_sub = f"Stay ahead of every shift with practical execution from\n{brand_cta}."
+        elif domain:
+            clean_sub = f"Practical frameworks you can apply right away.\n{domain}"
+        else:
+            clean_sub = "Practical execution always beats passive watching."
+
+    return {
+        "kicker": kicker,
+        "lead_line": lead_line,
+        "accent_line": accent_line,
+        "connector_label": "Because",
+        "cards": cards,
+        "closing_line": clean_close[:68],
+        "highlight_word": highlight_word,
+        "subline": clean_sub,
+        "brand_cta": brand_cta,
+    }
+

@@ -45,6 +45,13 @@ class PostPublicationInfo(BaseModel):
     published_at: Optional[str] = None
 
 
+class ProfileCardExportInfo(BaseModel):
+    preset: str = "linkedin_4x5"
+    source_short_side_px: Optional[int] = None
+    low_resolution: bool = False
+    min_short_side_px: int = 800
+
+
 class PostDetail(BaseModel):
     id: uuid.UUID
     status: str
@@ -69,6 +76,14 @@ class PostDetail(BaseModel):
     topic_label: Optional[str] = None
     key_facts: Optional[List[Dict[str, Any]]] = None
     has_image: bool = True
+    image_kind: Optional[str] = None
+    profile_card: Optional[ProfileCardExportInfo] = None
+
+
+class ProfileCardExportRequest(BaseModel):
+    preset: str = "linkedin_4x5"
+    permission_confirmed: bool = False
+    model_config = {"extra": "forbid"}
 
 
 class PlaygroundRunCreateRequest(BaseModel):
@@ -196,6 +211,7 @@ class PublicApprovalDetail(BaseModel):
     expires_at: str
     has_image: bool = True
     media_format: Optional[str] = "text_only"
+    image_alt_text: Optional[str] = None
     paragraphs: List[ParagraphItem] = Field(default_factory=list)
 
 

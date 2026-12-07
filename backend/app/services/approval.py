@@ -171,6 +171,8 @@ def request_approval(
                 first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
                 publish_notice=publish_notice,
                 has_image=post_has_image(getattr(post, "image_spec", None)),
+                image_alt_text=(getattr(post, "image_spec", None) or {}).get("alt_text"),
+                can_regenerate=getattr(post, "media_format", None) == "ai_image",
             )
             email_dispatched = True
             logger.info(f"Approval email dispatched for post {post.id} to {to_email}")

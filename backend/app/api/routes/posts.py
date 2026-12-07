@@ -27,12 +27,21 @@ from app.schemas.post import (
     PostDetail,
     PostListItem,
     PostPublicationInfo,
+    ProfileCardExportInfo,
+    ProfileCardExportRequest,
     PublicationRetryRequest,
     ScheduleResponse,
 )
 from app.services.approval import decide_approval, request_approval
 from app.services.content_profile import get_content_profile
-from app.services.image import build_image_etag, build_post_image_spec, post_has_image, render_post_image
+from app.services.image import (
+    build_image_etag,
+    build_post_image_spec,
+    is_profile_card_spec,
+    post_has_image,
+    render_post_image,
+    render_profile_card_export,
+)
 from app.services.pipeline import execute_pipeline
 from app.services.prompts import PROMPT_VERSION
 from app.services.search import get_search_adapter
@@ -261,6 +270,15 @@ def get_post(
             decided_at=approval.decided_at.isoformat() if approval.decided_at else None,
         )
 
+    profile_card_info = None
+    if is_profile_card_spec(p.image_spec):
+        short_side = p.image_spec.get("profile_photo_short_side_px")
+        profile_card_info = ProfileCardExportInfo(
+            preset=str(p.image_spec.get("profile_preset") or "linkedin_4x5"),
+            source_short_side_px=short_side,
+            low_resolution=bool(short_side and int(short_side) < 800),
+        )
+
     return PostDetail(
         id=p.id,
         status=p.status,
@@ -285,6 +303,10 @@ def get_post(
         topic_label=p.topic_label,
         key_facts=p.key_facts,
         has_image=post_has_image(p.image_spec),
+        image_kind=(
+            p.image_spec.get("kind") if isinstance(p.image_spec, dict) else None
+        ),
+        profile_card=profile_card_info,
     )
 
 
@@ -337,10 +359,15 @@ def delete_post(
 
     # Best-effort object storage cleanup for AI-generated post image
     img_spec = getattr(deleted_row, "image_spec", None)
-    if isinstance(img_spec, dict) and img_spec.get("storage_key"):
+    if isinstance(img_spec, dict):
         try:
             from app.services.storage import get_storage_backend
-            get_storage_backend().delete(str(img_spec["storage_key"]))
+
+            storage = get_storage_backend()
+            for key_name in ("storage_key", "profile_photo_snapshot_key"):
+                key = img_spec.get(key_name)
+                if key:
+                    storage.delete(str(key))
         except Exception as storage_exc:
             logger.warning(f"Best-effort image storage delete failed for post {post_id}: {storage_exc}")
 
@@ -695,6 +722,124 @@ def get_post_image(
         ) from exc
 
 
+# GET /posts/{id}/preview.png: rendered profile-card preview for a LinkedIn preset
+@router.get("/{post_id}/preview.png")
+def get_profile_card_preview(
+    post_id: uuid.UUID,
+    preset: str = Query(default="linkedin_4x5"),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    from app.services.image_gen.profile_card import is_supported_preset, normalize_preset
+
+    if not is_supported_preset(preset):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "invalid_preset", "message": "Unsupported LinkedIn export preset."},
+        )
+
+    p = post_repo.get_caller_post(db=db, user_id=user.id, post_id=post_id)
+    if not p:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "not_found", "message": "Post not found"},
+        )
+    if not is_profile_card_spec(p.image_spec):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "not_profile_card", "message": "This post does not use a profile card image."},
+        )
+
+    try:
+        png_data = render_profile_card_export(p.image_spec, normalize_preset(preset))
+    except Exception as exc:
+        logger.warning(f"Profile card preview failed for post {post_id}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"code": "image_render_failed", "message": "Failed to render the profile card."},
+        ) from exc
+    return Response(
+        content=png_data,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# POST /posts/{id}/export: PNG export with explicit photo-permission confirmation
+@router.post("/{post_id}/export")
+def export_profile_card(
+    post_id: uuid.UUID,
+    payload: ProfileCardExportRequest,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    from app.services.image_gen.profile_card import is_supported_preset, normalize_preset
+
+    if not payload.permission_confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "photo_permission_required",
+                "message": "Confirm that you own this photo or have permission to use it.",
+            },
+        )
+    if not is_supported_preset(payload.preset):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "invalid_preset", "message": "Unsupported LinkedIn export preset."},
+        )
+
+    p = post_repo.get_caller_post(db=db, user_id=user.id, post_id=post_id)
+    if not p:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "not_found", "message": "Post not found"},
+        )
+    if not is_profile_card_spec(p.image_spec):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "not_profile_card", "message": "This post does not use a profile card image."},
+        )
+
+    preset_key = normalize_preset(payload.preset)
+    try:
+        png_data = render_profile_card_export(p.image_spec, preset_key)
+    except Exception as exc:
+        logger.warning(f"Profile card export failed for post {post_id}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"code": "image_render_failed", "message": "Failed to render the profile card."},
+        ) from exc
+
+    try:
+        db.execute(
+            text(
+                "INSERT INTO image_export_log (user_id, post_id, preset, permission_confirmed) "
+                "VALUES (:user_id, :post_id, :preset, :confirmed)"
+            ),
+            {
+                "user_id": user.id,
+                "post_id": post_id,
+                "preset": preset_key,
+                "confirmed": True,
+            },
+        )
+        db.commit()
+    except Exception as log_exc:
+        db.rollback()
+        logger.warning(f"Image export log write failed for post {post_id}: {log_exc}")
+
+    filename = f"linkedin-{preset_key.replace('linkedin_', '').replace('_', '-')}.png"
+    return Response(
+        content=png_data,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 # POST /posts/generate: development-only instant generation route
 @router.post("/generate", response_model=PostDetail, dependencies=[Depends(rate_limit("generate"))])
 def generate_draft_now(
@@ -833,6 +978,12 @@ def generate_draft_now(
     run.status = "succeeded"
     run.post_id = post.id
     run.result = draft
+    run.error_code = None
+    run.error_category = None
+    run.error_detail = None
+    run.error_reason = None
+    run.real_error = None
+    run.failed_stage = None
     run.finished_at = datetime.datetime.now(datetime.timezone.utc)
     if run.started_at:
         run.duration = round((run.finished_at - run.started_at).total_seconds(), 2)

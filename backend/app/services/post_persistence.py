@@ -50,9 +50,7 @@ def persist_generated_post(
         sources_list = []
 
     caption = (effective_draft.get("post_text") or effective_draft.get("caption") or "").strip()
-    media_format = final_state.get("media_format") or (
-        "branded_card" if settings.AUTO_IMAGE_ENABLED else "text_only"
-    )
+    media_format = final_state.get("media_format") or "text_only"
     generated_image = final_state.get("generated_image")
 
     image_spec = build_post_image_spec(

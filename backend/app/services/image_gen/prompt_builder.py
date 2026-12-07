@@ -133,13 +133,27 @@ def hex_to_color_name(hex_color: str) -> str:
 
 
 def build_illustration_prompt(subject: str, primary_hex: str) -> str:
-    """Build the Part 4 3D glossy illustration prompt on a pure black background."""
+    """Build a flat-vector object illustration prompt on a transparent background."""
     clean_subj = " ".join((subject or "glowing lightbulb").strip().split())[:100]
     color_name = hex_to_color_name(primary_hex)
     return (
-        f"A single glossy 3D rendered {clean_subj}, centered, soft studio lighting, rounded shapes, "
-        f"color palette of {color_name} and white with a soft glow, on a pure black background. "
-        "No text, no letters, no numbers, no logos, no watermarks, no people."
+        f"A single clean flat-vector illustration of {clean_subj}, centered, with crisp geometric shapes "
+        f"and a limited brand palette of {color_name} and white. Transparent background. "
+        "No text, no logos, no watermarks, no people, no photorealism."
+    )
+
+
+def build_character_illustration_prompt(description: str, primary_hex: str) -> str:
+    """Build the fixed flat-vector character prompt with explicit identity and text exclusions."""
+    safe_description = " ".join((description or "a friendly professional explaining an idea").split())[:220]
+    color_name = hex_to_color_name(primary_hex)
+    return (
+        "Create one original character-driven editorial illustration in a fixed, clean flat-vector style. "
+        "Use simple geometric shapes, crisp vector edges, minimal details, and a limited brand palette "
+        f"featuring {color_name} with white. Scene description: {safe_description}. "
+        "Use a transparent background and leave the character silhouette clear. "
+        "Negative list: no text, logos, watermarks, real-person likeness, existing or famous fictional "
+        "characters, photorealism, or extra characters."
     )
 
 

@@ -432,6 +432,12 @@ def generate_draft_for_user(db: Session, profile: Profile, run_date: datetime.da
 
         run.status = "succeeded"
         run.post_id = post.id
+        run.error_code = None
+        run.error_category = None
+        run.error_detail = None
+        run.error_reason = None
+        run.real_error = None
+        run.failed_stage = None
         run.finished_at = datetime.datetime.now(datetime.timezone.utc)
         if run.started_at:
             run.duration = round((run.finished_at - run.started_at).total_seconds(), 2)

@@ -5,6 +5,7 @@ import datetime
 import logging
 import math
 import random
+import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
@@ -17,7 +18,7 @@ from app.models.post import Post
 
 logger = logging.getLogger(__name__)
 
-ALGORITHM_VERSION = "v1"
+ALGORITHM_VERSION = "v2"
 MEDIA_FORMATS: Tuple[str, ...] = ("text_only", "branded_card", "ai_image")
 EDITORIAL_FORMATS: Tuple[str, ...] = tuple(POST_FORMATS)
 
@@ -27,6 +28,38 @@ EVENT_REWARDS: Dict[str, float] = {
     "rejected": -1.0,
     "expired": -0.3,
 }
+
+CHARACTER_CONFIDENCE_THRESHOLD = 0.75
+_CHARACTER_REQUEST_RE = re.compile(
+    r"\b(?:person|people|human|character|mascot|persona|someone|founder|customer)\b",
+    re.IGNORECASE,
+)
+_TEXT_CARD_REQUEST_RE = re.compile(
+    r"\b(?:plain[- ]text|text[- ]only|quote(?: card)?|stat(?:istic)? card|text card|"
+    r"no character|without a character|no people)\b",
+    re.IGNORECASE,
+)
+_CHARACTER_CONTENT_RE = re.compile(
+    r"\b(?:story|storytelling|persona|analogy|imagine|scene|emotion|emotional|"
+    r"frustrat\w*|celebrat\w*|customer|founder|manager|someone|people|human)\b",
+    re.IGNORECASE,
+)
+_CARD_CONTENT_RE = re.compile(
+    r"\b(?:data|stat(?:s|istic)?|list|steps?|how[- ]to|tutorial|technical|tip|"
+    r"quote|announcement|launch|update|checklist|guide|percent(?:age)?)\b|%",
+    re.IGNORECASE,
+)
+_NAMED_IDENTITY_RE = re.compile(
+    r"\b(?:named|called|like|as|based on|in the style of|portray(?:ing)?)\s+"
+    r"(?:the\s+)?[A-Z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]*){0,2}\b"
+    r"|\b(?:draw|depict|show|illustrate|include|use|create|generate|feature)\s+"
+    r"(?:(?:a|an|the)\s+)?[A-Z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]*){0,2}\b"
+    r"|\b(?:image|illustration|portrait|depiction|photo|picture|drawing|painting|caricature)\s+of\s+"
+    r"[A-Z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]*){0,2}\b"
+    r"|\b[A-Z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]*){0,2}\s+"
+    r"(?:as|as a|the)\s+(?:person|character|mascot|persona|human)\b"
+    r"|\b[A-Z][a-z]+(?:[-'][A-Za-z]+)?\s+[A-Z][a-z]+(?:[-'][A-Za-z]+)?\b"
+)
 
 # Context affinity weights for editorial post formats by post_type
 _EDITORIAL_AFFINITY_BY_POST_TYPE: Dict[str, Dict[str, float]] = {
@@ -88,6 +121,259 @@ def _has_numeric_facts(key_facts: Optional[List[Dict[str, Any]]]) -> bool:
         if any(ch.isdigit() for ch in text_val):
             return True
     return False
+
+
+def inspect_character_intent(
+    user_prompt: str = "",
+    post_text: str = "",
+    category: str = "",
+) -> Dict[str, Any]:
+    """Return deterministic explicit and content signals for image selection."""
+    prompt = (user_prompt or "").strip()
+    content = f"{post_text or ''}\n{category or ''}"
+    explicit_character = bool(_CHARACTER_REQUEST_RE.search(prompt))
+    explicit_card = bool(_TEXT_CARD_REQUEST_RE.search(prompt))
+    character_content = bool(_CHARACTER_CONTENT_RE.search(content))
+    card_content = bool(_CARD_CONTENT_RE.search(content))
+
+    if explicit_character and explicit_card:
+        content_signal = "conflicting"
+        hard_intent = "branded_card"
+    elif explicit_card:
+        content_signal = "explicit_text_card"
+        hard_intent = "branded_card"
+    elif explicit_character:
+        content_signal = "explicit_character"
+        hard_intent = "ai_image"
+    else:
+        hard_intent = None
+        if character_content != card_content:
+            content_signal = "character" if character_content else "branded_card"
+        else:
+            content_signal = "ambiguous"
+
+    return {
+        "hard_intent": hard_intent,
+        "content_signal": content_signal,
+        "explicit_character_request": explicit_character,
+        "explicit_text_card_request": explicit_card,
+        "character_content_signal": character_content,
+        "text_card_content_signal": card_content,
+        "named_identity_reference": bool(_NAMED_IDENTITY_RE.search(prompt)),
+    }
+
+
+_AUTHOR_PHOTO_REQUEST_RE = re.compile(
+    r"\b(?:use|include|add|show|feature|put)\s+(?:my|me|the author'?s?)\b"
+    r"|\b(?:my|author'?s?)\s+(?:photo|picture|headshot|portrait|character|avatar|image|"
+    r"profile\s+(?:photo|picture|pic|image|character))\b"
+    r"|\b(?:photo|picture|headshot|portrait|pic|image|character|avatar)\s+of\s+me\b"
+    r"|\bprofile\s+(?:photo|picture|pic|image|character)\b"
+    r"|\babout\s+me\b|\bmy\s+story\b|\bmy\s+journey\b",
+    re.IGNORECASE,
+)
+_PROMPT_USER_MENTION_RE = re.compile(
+    r"\b(?:i|i'm|i've|i'd|i'll|me|my|mine|myself|user|users|person|people|human|"
+    r"guy|guys|beginner|beginners|seller|sellers|student|students|learner|learners|"
+    r"builder|builders|owner|owners|attendee|attendees|"
+    r"character|avatar|mascot|persona|someone|founder|co-?founder|creator|author|"
+    r"developer|engineer|marketer|designer|entrepreneur|mentor|coach|speaker|"
+    r"customer|client)\b",
+    re.IGNORECASE,
+)
+_AUTHOR_PHOTO_DENY_RE = re.compile(
+    r"\b(?:no|without|don'?t\s+use|do\s+not\s+use|avoid|skip)\s+(?:my\s+|a\s+|any\s+)?"
+    r"(?:photo|picture|headshot|portrait|character|avatar|person|people|face|"
+    r"profile\s+(?:photo|picture|pic|image|character))\b"
+    r"|\blogo[- ]only\b|\bno\s+(?:people|faces?|photos?|pictures?|characters?)\b"
+    r"|\bsimple\s+(?:image|card|format)\b",
+    re.IGNORECASE,
+)
+_AUTHOR_PHOTO_OTHER_PERSON_RE = re.compile(
+    r"\b(?:photo|picture|portrait|image|headshot|character|avatar|illustration|drawing)\s+of\s+"
+    r"(?!me\b|my\b|myself\b|a\b|an\b|the\b|our\b)[A-Z][A-Za-z'-]+"
+    r"|\b(?:draw|depict|portray|feature)\s+"
+    r"(?!me\b|my\b|myself\b|a\b|an\b|the\b|our\b|ai\b)[A-Z][a-z]+(?:[-'][A-Za-z]+)?\s+[A-Z][a-z]+",
+)
+_FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|me|my|mine|myself)\b", re.IGNORECASE)
+_PERSONAL_NARRATIVE_RE = re.compile(
+    r"\b(?:when\s+i|i\s+(?:built|started|lost|learned|quit|failed|grew|hired|fired|sold|"
+    r"launched|founded|left|joined|struggled|decided)|my\s+(?:story|journey|agency|business|"
+    r"company|team|client|career|life|experience)|years?\s+ago|last\s+(?:year|month|week))\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
+
+
+def inspect_author_photo_intent(
+    user_prompt: str = "",
+    post_text: str = "",
+) -> Dict[str, Any]:
+    """Return deterministic signals checking whether user_prompt mentions a user/author/character."""
+    prompt = (user_prompt or "").strip()
+    explicit_photo = bool(_AUTHOR_PHOTO_REQUEST_RE.search(prompt))
+    prompt_user_mention = bool(explicit_photo or _PROMPT_USER_MENTION_RE.search(prompt))
+    explicit_no_photo = bool(
+        _AUTHOR_PHOTO_DENY_RE.search(prompt) or _TEXT_CARD_REQUEST_RE.search(prompt)
+    )
+    explicit_character = bool(_CHARACTER_REQUEST_RE.search(prompt))
+    other_person = bool(_AUTHOR_PHOTO_OTHER_PERSON_RE.search(prompt))
+    first_person_count = len(_FIRST_PERSON_RE.findall(prompt))
+    sentence_count = max(1, len([s for s in _SENTENCE_SPLIT_RE.split(prompt) if s.strip()])) if prompt else 1
+    first_person_density = first_person_count / float(sentence_count)
+    personal_narrative = bool(_PERSONAL_NARRATIVE_RE.search(prompt))
+    return {
+        "explicit_photo_request": explicit_photo,
+        "prompt_user_mention": prompt_user_mention,
+        "explicit_no_photo_request": explicit_no_photo,
+        "explicit_character_request": explicit_character,
+        "named_identity_reference": other_person,
+        "first_person_count": first_person_count,
+        "sentence_count": sentence_count,
+        "first_person_density": round(first_person_density, 3),
+        "personal_narrative": personal_narrative,
+    }
+
+
+def decide_author_photo_mode(
+    *,
+    user_prompt: str = "",
+    post_text: str = "",
+    has_photo: bool = False,
+    use_photo_enabled: bool = False,
+    consent_confirmed: bool = False,
+) -> Dict[str, Any]:
+    """Use the Customize profile character only when user_prompt mentions a user/author/character."""
+    signals = inspect_author_photo_intent(user_prompt, post_text)
+
+    use_photo = False
+    confidence: Optional[float] = None
+
+    if signals["named_identity_reference"]:
+        reason = "blocked_named_identity"
+    elif signals["explicit_no_photo_request"]:
+        reason = "explicit_no_photo"
+    elif not signals["prompt_user_mention"]:
+        reason = "no_user_mention_in_prompt"
+    elif not has_photo:
+        reason = "profile_photo_missing"
+    elif not consent_confirmed:
+        reason = "profile_photo_consent_missing"
+    elif not use_photo_enabled:
+        reason = "profile_photo_use_disabled"
+    elif signals["explicit_photo_request"]:
+        use_photo = True
+        reason = "explicit_author_photo_request"
+        confidence = 1.0
+    else:
+        use_photo = True
+        reason = "prompt_user_mention"
+        confidence = 0.9
+
+    return {
+        "use_photo": use_photo,
+        "reason": reason,
+        "confidence": confidence,
+        "signals": signals,
+    }
+
+
+def decide_character_media_format(
+    *,
+    user_prompt: str = "",
+    post_text: str = "",
+    category: str = "",
+    classifier_result: Optional[Dict[str, Any]] = None,
+    classifier_failed: bool = False,
+    images_enabled: bool = True,
+    auto_image_enabled: bool = False,
+    ai_image_enabled: bool = False,
+    image_live: bool = False,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Pure image-format policy; non-user prompts always use the simple branded card."""
+    signals = inspect_character_intent(user_prompt, post_text, category)
+    prompt_user_mention = bool(
+        _AUTHOR_PHOTO_REQUEST_RE.search(user_prompt or "")
+        or _PROMPT_USER_MENTION_RE.search(user_prompt or "")
+    )
+    signals["prompt_user_mention"] = prompt_user_mention
+    history = history or []
+    image_available = images_enabled and auto_image_enabled
+    character_available = image_available and ai_image_enabled and image_live
+    recent_character_count = sum(
+        1 for post in history[:3] if (post.get("media_format") or "") == "ai_image"
+    )
+
+    reason = "content_signal_text_card"
+    confidence: Optional[float] = None
+    wants_character = False
+
+    if signals["named_identity_reference"]:
+        reason = "blocked_named_identity"
+    elif signals["hard_intent"] == "branded_card":
+        reason = "explicit_text_card_request" if signals["content_signal"] == "explicit_text_card" else "conflicting_explicit_requests"
+    elif signals["hard_intent"] == "ai_image":
+        wants_character = True
+        reason = "explicit_character_request"
+        confidence = 1.0
+    elif signals["content_signal"] == "character" and prompt_user_mention:
+        wants_character = True
+        reason = "character_content_signal"
+        confidence = 1.0
+    elif signals["content_signal"] == "character":
+        reason = "no_user_mention_in_prompt"
+    elif signals["content_signal"] == "branded_card":
+        reason = "text_card_content_signal"
+    elif classifier_failed:
+        reason = "classifier_failure"
+    elif classifier_result is not None:
+        candidate_confidence = classifier_result.get("confidence")
+        candidate_reason = classifier_result.get("reason")
+        needs_character = classifier_result.get("needs_character")
+        if (
+            isinstance(needs_character, bool)
+            and isinstance(candidate_confidence, (int, float))
+            and 0 <= candidate_confidence <= 1
+            and isinstance(candidate_reason, str)
+        ):
+            confidence = float(candidate_confidence)
+            if candidate_reason.strip().lower().startswith("blocked_named_identity"):
+                reason = "blocked_named_identity"
+            elif confidence >= CHARACTER_CONFIDENCE_THRESHOLD and needs_character and prompt_user_mention:
+                wants_character = True
+                reason = "classifier_character"
+            elif confidence >= CHARACTER_CONFIDENCE_THRESHOLD and needs_character:
+                reason = "no_user_mention_in_prompt"
+            elif confidence >= CHARACTER_CONFIDENCE_THRESHOLD:
+                reason = "classifier_text_card"
+            else:
+                reason = "classifier_low_confidence"
+        else:
+            reason = "classifier_invalid_output"
+    else:
+        reason = "classifier_unavailable"
+
+    if wants_character:
+        if not character_available:
+            reason = "character_generation_disabled"
+        elif recent_character_count:
+            reason = "character_cooldown"
+        else:
+            return {
+                "media_format": "ai_image",
+                "reason": reason,
+                "confidence": confidence,
+                "signals": signals,
+            }
+
+    media_format = "branded_card" if image_available else "text_only"
+    return {
+        "media_format": media_format,
+        "reason": reason,
+        "confidence": confidence,
+        "signals": signals,
+    }
 
 
 def _empty_feedback_stats() -> Dict[str, Dict[str, Dict[str, float]]]:
