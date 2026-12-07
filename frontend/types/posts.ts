@@ -39,6 +39,7 @@ export interface PostListItem {
   topic_title: string;
   topic?: string;
   post_format?: string;
+  media_format?: string;
   ai_score?: number | null;
   needs_review?: boolean;
   caption_preview: string;
@@ -70,6 +71,13 @@ export interface PostPublicationItem {
   published_at: string | null;
 }
 
+export interface ProfileCardExportInfo {
+  preset: string;
+  source_short_side_px: number | null;
+  low_resolution: boolean;
+  min_short_side_px: number;
+}
+
 export interface PostDetail {
   id: string;
   status: PostStatus;
@@ -77,6 +85,7 @@ export interface PostDetail {
   topic_title: string;
   topic?: string;
   post_format?: string;
+  media_format?: string;
   ai_score?: number | null;
   needs_review?: boolean;
   topic_url: string;
@@ -93,6 +102,8 @@ export interface PostDetail {
   image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
   image_alt_text?: string | null;
   brand_warning?: BrandWarning | null;
+  image_kind?: string | null;
+  profile_card?: ProfileCardExportInfo | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +251,12 @@ export interface PostSchedule {
 
 export type PublicApprovalState = "pending" | "approved" | "rejected" | "expired";
 
+export interface ApprovalParagraphItem {
+  index: number;
+  text: string;
+  removed: boolean;
+}
+
 export interface PublicApprovalData {
   state: PublicApprovalState;
   caption: string;
@@ -251,4 +268,7 @@ export interface PublicApprovalData {
   publish_at: string | null;
   expires_at: string | null;
   has_image?: boolean;
+  media_format?: string;
+  image_alt_text?: string | null;
+  paragraphs?: ApprovalParagraphItem[];
 }

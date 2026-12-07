@@ -318,6 +318,22 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     }
   }, [runData, elapsedSeconds]);
 
+  // A run can be briefly stamped interrupted/timed_out by a sibling process while the
+  // executor is still finishing. Polling stops at those terminal states, so reconcile once
+  // against the DB and let a genuine success replace the stale failure banner.
+  const reconciledStatusesRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    if (!userId || !runId || !runStatus) return;
+    const STALE_FAILURE_STATUSES = new Set(["failed_error", "failed", "timed_out", "interrupted"]);
+    if (!STALE_FAILURE_STATUSES.has(runStatus)) return;
+    if (reconciledStatusesRef.current.has(runId)) return;
+    reconciledStatusesRef.current.add(runId);
+    const timer = setTimeout(() => {
+      qc.refetchQueries({ queryKey: queryKeys.run(userId, runId) });
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [userId, runId, runStatus, qc]);
+
   React.useEffect(() => {
     const imgStarted = events.find((e) => e.type === "image_started");
     const imgCompleted = [...events].reverse().find((e) => e.type === "image_completed");

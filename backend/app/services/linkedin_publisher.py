@@ -12,9 +12,15 @@ from app.core.crypto import decrypt_text
 from app.models.post import Post
 from app.models.publication import PostPublication
 from app.models.social_connection import SocialConnection
-from app.services.image import post_has_image, render_post_image
+from app.services.image import (
+    get_post_image_content_type,
+    post_has_image,
+    render_post_image,
+)
 from app.services.post_images import post_has_real_image
 from app.services.storage import StorageError, get_storage_backend
+
+MAX_LINKEDIN_IMAGE_BYTES = 20 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -328,12 +334,14 @@ def publish_post_to_linkedin(
     try:
         image_urn = None
         if png_bytes is not None:
+            if len(png_bytes) > MAX_LINKEDIN_IMAGE_BYTES:
+                return False, None, "step_failed", "Rendered post image exceeds LinkedIn 20 MB limit"
             image_urn, err_status, err_detail = _upload_image_to_linkedin_with_retry(
                 http=http,
                 access_token=access_token,
                 person_urn=person_urn,
                 image_bytes=png_bytes,
-                content_type="image/png",
+                content_type=get_post_image_content_type(getattr(post, "image_spec", None)),
             )
             if not image_urn:
                 if err_status == 401:
@@ -350,6 +358,7 @@ def publish_post_to_linkedin(
 
         alt_text = (
             getattr(post, "image_alt_text", None)
+            or (post.image_spec or {}).get("alt_text")
             or (post.image_spec or {}).get("headline")
             or post.topic_title
         )

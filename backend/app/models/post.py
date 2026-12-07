@@ -60,6 +60,12 @@ class Post(Base):
     hook_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     hook_style: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     post_format: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    media_format: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="text_only"
+    )
+    format_decision_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
 
     # Quality scores and human review flag from AI-Slop Detector loop
     ai_score: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
@@ -75,8 +81,12 @@ class Post(Base):
     # Candidate source articles used to research and ground the post
     sources: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, nullable=False)
 
-    # LinkedIn post body text
+    # LinkedIn post body text and lossless paragraph edit snapshot
     caption: Mapped[str] = mapped_column(Text, nullable=False)
+    original_caption: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    removed_paragraph_indices: Mapped[List[int]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
 
     # Optional hashtags (0 to 3 items)
     hashtags: Mapped[List[str]] = mapped_column(
@@ -144,6 +154,10 @@ class Post(Base):
         CheckConstraint(
             "status IN ('draft', 'awaiting_approval', 'approved', 'rejected', 'publishing', 'published', 'failed', 'expired')",
             name="ck_posts_status",
+        ),
+        CheckConstraint(
+            "media_format IN ('text_only', 'branded_card', 'ai_image')",
+            name="ck_posts_media_format",
         ),
         # Index for querying user post history sorted by creation time
         Index("ix_posts_user_id_created_at", "user_id", "created_at"),

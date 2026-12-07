@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import * as React from "react";
 import Link from "next/link";
@@ -59,6 +59,7 @@ import {
   getPublicationErrorInfo,
 } from "@/lib/posts";
 import { cn } from "@/lib/utils";
+import { exportProfileCard, fetchProfileCardPreview } from "@/lib/api";
 import { getStatusBannerStyle } from "@/components/app/StatusBadge";
 import { PublishDraftDialog } from "@/components/app/PublishDraftDialog";
 import { DeletePostDialog } from "@/components/app/DeletePostDialog";
@@ -102,6 +103,43 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
   const shouldFetchImage = Boolean(post && hasGeneratedImage && !post.image_url);
   const imageLoading = shouldFetchImage && !blobImageUrl && !imageError;
 
+  const isProfileCard = post?.image_kind === "profile_card";
+  const [exportPreset, setExportPreset] = React.useState<"linkedin_4x5" | "linkedin_square">("linkedin_4x5");
+  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [previewError, setPreviewError] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
+  const [showExportConfirm, setShowExportConfirm] = React.useState(false);
+  const [exportPermission, setExportPermission] = React.useState(false);
+  const [showFeedPreview, setShowFeedPreview] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isProfileCard || !post) return;
+    let active = true;
+    let objUrl: string | null = null;
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      setPreviewLoading(true);
+      setPreviewError(false);
+      void fetchProfileCardPreview(post.id, exportPreset)
+        .then((blob) => {
+          if (!active) return;
+          objUrl = URL.createObjectURL(blob);
+          setPreviewUrl(objUrl);
+        })
+        .catch(() => {
+          if (active) setPreviewError(true);
+        })
+        .finally(() => {
+          if (active) setPreviewLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [isProfileCard, post?.id, exportPreset, post]);
   React.useEffect(() => {
     if (!shouldFetchImage) return;
 
@@ -573,10 +611,107 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
             imageAlt={post.image_alt_text || post.topic_title}
             caption={post.caption}
             hashtags={post.hashtags}
-            imageUrl={hasImage ? imageUrl : null}
-            imageLoading={hasImage ? imageLoading : false}
-            imageError={hasImage ? imageError : false}
+            imageUrl={isProfileCard ? previewUrl : hasImage ? imageUrl : null}
+            imageLoading={isProfileCard ? previewLoading : hasImage ? imageLoading : false}
+            imageError={isProfileCard ? previewError : hasImage ? imageError : false}
+            aspect={isProfileCard && exportPreset === "linkedin_4x5" ? "4:5" : "square"}
           />
+
+          {isProfileCard && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-semibold text-foreground">LinkedIn export</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" variant={exportPreset === "linkedin_4x5" ? "default" : "outline"} onClick={() => setExportPreset("linkedin_4x5")}>LinkedIn post 4:5</Button>
+                  <Button type="button" size="sm" variant={exportPreset === "linkedin_square" ? "default" : "outline"} onClick={() => setExportPreset("linkedin_square")}>LinkedIn square</Button>
+                  <Button type="button" size="sm" variant={showFeedPreview ? "secondary" : "outline"} onClick={() => setShowFeedPreview((v) => !v)}>{showFeedPreview ? "Hide feed preview" : "Mobile feed preview"}</Button>
+                </div>
+                {post.profile_card?.low_resolution && (
+                  <Alert variant="default" className="border-amber-500/30 bg-amber-500/10">
+                    <AlertCircleIcon className="size-4 text-amber-500" />
+                    <AlertDescription className="text-xs">Source photo is {post.profile_card.source_short_side_px}px on its short side. For sharp LinkedIn exports, use at least {post.profile_card.min_short_side_px}px.</AlertDescription>
+                  </Alert>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" size="sm" onClick={() => { setExportPermission(false); setShowExportConfirm(true); }} disabled={exporting}>{exporting ? "Exporting..." : "Download PNG"}</Button>
+                  <p className="text-xs text-muted-foreground">1080×{exportPreset === "linkedin_4x5" ? "1350" : "1080"} PNG, under 5 MB. Face untouched; only crop/background cleanup.</p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {isProfileCard && showFeedPreview && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm font-semibold text-foreground">LinkedIn mobile feed preview</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="mx-auto w-full max-w-[375px] rounded-xl border border-border bg-background shadow-sm overflow-hidden">
+                  <div className="flex items-center gap-3 p-3 border-b border-border/60">
+                    <div className="size-10 rounded-full bg-muted flex items-center justify-center text-xs font-semibold text-muted-foreground">You</div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">Your profile</p>
+                      <p className="text-[11px] text-muted-foreground truncate">Preview · Just now</p>
+                    </div>
+                  </div>
+                  <div className="p-3 pb-2"><p className="text-[12px] leading-5 whitespace-pre-wrap line-clamp-3">{post.caption}</p></div>
+                  <div className="w-full bg-black">
+                    {previewUrl ? (
+                      <img src={previewUrl} alt="LinkedIn feed preview" className={exportPreset === "linkedin_4x5" ? "w-full aspect-[4/5] object-cover" : "w-full aspect-square object-cover"} />
+                    ) : (
+                      <div className={exportPreset === "linkedin_4x5" ? "w-full aspect-[4/5] bg-muted" : "w-full aspect-square bg-muted"} />
+                    )}
+                  </div>
+                  <div className="px-3 py-2 text-[11px] text-muted-foreground border-t border-border/60">Check that the face is visible and not covered by text.</div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          <Dialog open={showExportConfirm} onOpenChange={setShowExportConfirm}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Export LinkedIn image</DialogTitle>
+                <DialogDescription>This export uses your uploaded profile photo. The face will not be altered beyond cropping and background cleanup.</DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <label className="flex items-start gap-2.5 text-sm">
+                  <Checkbox checked={exportPermission} onCheckedChange={(v) => setExportPermission(v === true)} className="mt-0.5" />
+                  <span>I own this photo or have permission to use it{post.image_kind === "profile_card" ? ", and I understand this image may be AI-generated." : "."}</span>
+                </label>
+                {post.profile_card?.low_resolution && (
+                  <p className="text-xs text-amber-600">Warning: source photo is below 800px on its short side ({post.profile_card.source_short_side_px}px).</p>
+                )}
+                <p className="text-xs text-muted-foreground">Preset: {exportPreset === "linkedin_4x5" ? "LinkedIn post 4:5 (1080×1350)" : "LinkedIn square (1080×1080)"}.</p>
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setShowExportConfirm(false)}>Cancel</Button>
+                <Button type="button" disabled={!exportPermission || exporting} onClick={async () => {
+                  if (!post) return;
+                  setExporting(true);
+                  try {
+                    const blob = await exportProfileCard(post.id, exportPreset);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `linkedin-${exportPreset === "linkedin_4x5" ? "4x5" : "square"}-${post.id}.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    setShowExportConfirm(false);
+                    toast.success("Image exported");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Export failed");
+                  } finally {
+                    setExporting(false);
+                  }
+                }}>{exporting ? "Exporting..." : "Confirm and download"}</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </div>
 
         {/* Right Column: "Based on" Sources */}
@@ -738,3 +873,5 @@ export function PostDetailClient({ id }: PostDetailClientProps) {
     </div>
   );
 }
+
+

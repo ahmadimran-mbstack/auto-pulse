@@ -34,6 +34,14 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def disable_live_image_generation_by_default(monkeypatch):
+    monkeypatch.setenv("IMAGE_LIVE", "false")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(settings, "IMAGE_LIVE", False)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+
+
 # Shared Ed25519 key pair and JWKS fixture
 @pytest.fixture
 def ed25519_keys():

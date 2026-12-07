@@ -177,6 +177,24 @@ def run_publisher(
                 )
                 db.commit()
                 logger.info(f"Published post_id={post_id} pub_id={pub_id} external_id={external_id}")
+                try:
+                    from app.services.format_selector import record_feedback_event
+
+                    record_feedback_event(
+                        db,
+                        user_id=str(post.user_id),
+                        post_id=post.id,
+                        event_type="published",
+                        channel="system",
+                        decision_log_id=getattr(post, "format_decision_id", None),
+                        payload={
+                            "media_format": getattr(post, "media_format", None) or "text_only",
+                            "post_format": getattr(post, "post_format", None),
+                            "external_id": external_id,
+                        },
+                    )
+                except Exception:
+                    pass
             else:
                 # Retry rules: only rate_limited and step_failed may retry up to 3 attempts
                 can_retry = err_code in ("rate_limited", "step_failed") and pub.attempts < 3
@@ -211,6 +229,24 @@ def run_publisher(
                     )
                     db.commit()
                     logger.error(f"Failed post_id={post_id} pub_id={pub_id} code={err_code}")
+                    try:
+                        from app.services.format_selector import record_feedback_event
+
+                        record_feedback_event(
+                            db,
+                            user_id=str(post.user_id),
+                            post_id=post.id,
+                            event_type="publish_failed",
+                            channel="system",
+                            decision_log_id=getattr(post, "format_decision_id", None),
+                            payload={
+                                "media_format": getattr(post, "media_format", None) or "text_only",
+                                "post_format": getattr(post, "post_format", None),
+                                "error_code": err_code,
+                            },
+                        )
+                    except Exception:
+                        pass
                     # DAY 6: send an email when a publication fails
 
         except Exception as exc:

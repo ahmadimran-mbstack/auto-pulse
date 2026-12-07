@@ -356,52 +356,23 @@ def generate_draft_for_user(db: Session, profile: Profile, run_date: datetime.da
 
         # Handle needs_review: save best draft, do NOT queue approval or publish automatically
         if state_status == "needs_review" or err_code == "needs_review":
-            chosen = final_state.get("chosen", {})
-            draft = final_state.get("best_draft") or final_state.get("draft") or {}
-            candidates = final_state.get("candidates", [])
+            from app.services.post_persistence import persist_generated_post
 
-            sources_list = [
-                {
-                    "title": c.get("title"),
-                    "url": c.get("url"),
-                    "published_at": c.get("published_at"),
-                }
-                for c in candidates[:5]
-            ]
-            from app.services.image import build_post_image_spec
-            image_spec = build_post_image_spec(
-                draft=draft,
-                chosen=chosen,
-                profile=profile,
-                auto_image_enabled=settings.AUTO_IMAGE_ENABLED,
-            )
+            draft = final_state.get("best_draft") or final_state.get("draft") or {}
             publish_at = compute_publish_at(run_date, profile.post_time, profile.timezone)
 
-            post = Post(
+            post = persist_generated_post(
+                db,
                 user_id=profile.user_id,
                 run_date=run_date,
-                status="draft",
+                final_state=final_state,
+                draft=draft,
+                profile=profile,
+                run_id=str(run.id),
                 publish_at=publish_at,
-                topic_title=chosen.get("title") or "Industry Update",
-                topic_label=final_state.get("topic_label") or (final_state.get("finder_output") or {}).get("topic_label"),
-                topic_url=chosen.get("url") or "",
-                key_facts=final_state.get("key_facts") or (final_state.get("finder_output") or {}).get("key_facts"),
-                angle=final_state.get("angle"),
-                hook_type=final_state.get("hook_type"),
-                hook_style=final_state.get("hook_style") or final_state.get("hook_type"),
-                post_format=final_state.get("post_format"),
-                ai_score=final_state.get("ai_score"),
                 needs_review=True,
-                sources=sources_list,
-                caption=draft.get("post_text", ""),
-                hashtags=draft.get("hashtags", []),
-                image_spec=image_spec,
-                llm_model=settings.LLM_MODEL,
-                prompt_version=PROMPT_VERSION,
+                commit=True,
             )
-            db.add(post)
-            db.commit()
-            db.refresh(post)
 
             run.status = "needs_review"
             run.current_step = "needs_review"
@@ -434,64 +405,39 @@ def generate_draft_for_user(db: Session, profile: Profile, run_date: datetime.da
             logger.warning(f"Generation run {run.id} terminated with {run.status} after {elapsed:.2f}s: {run.error_code} - {run.error_detail}")
             return None
 
-        chosen = final_state.get("chosen", {})
-        draft = final_state.get("draft", {})
-        candidates = final_state.get("candidates", [])
-
-        sources_list = [
-            {
-                "title": c.get("title"),
-                "url": c.get("url"),
-                "published_at": c.get("published_at"),
-            }
-            for c in candidates[:5]
-        ]
-
-        from app.services.image import build_post_image_spec
-        image_spec = build_post_image_spec(
-            draft=draft,
-            chosen=chosen,
-            profile=profile,
-            auto_image_enabled=settings.AUTO_IMAGE_ENABLED,
-        )
-
-        publish_at = compute_publish_at(run_date, profile.post_time, profile.timezone)
+        from app.services.post_persistence import persist_generated_post
         from app.services.schedule_timeline import compute_post_timeline
+
+        draft = final_state.get("draft", {})
+        publish_at = compute_publish_at(run_date, profile.post_time, profile.timezone)
         tl = compute_post_timeline(
             publish_at_utc=publish_at,
             approval_lead_minutes=getattr(profile, "approval_lead_minutes", 180) or 180,
             tz_name=profile.timezone,
         )
 
-        post = Post(
+        post = persist_generated_post(
+            db,
             user_id=profile.user_id,
             run_date=run_date,
-            status="draft",
+            final_state=final_state,
+            draft=draft,
+            profile=profile,
+            run_id=str(run.id),
             publish_at=publish_at,
             approval_send_at=tl.effective_approval_at_utc,
-            topic_title=chosen.get("title") or "Industry Update",
-            topic_label=final_state.get("topic_label") or (final_state.get("finder_output") or {}).get("topic_label"),
-            topic_url=chosen.get("url") or "",
-            key_facts=final_state.get("key_facts") or (final_state.get("finder_output") or {}).get("key_facts"),
-            angle=final_state.get("angle"),
-            hook_type=final_state.get("hook_type"),
-            hook_style=final_state.get("hook_style") or final_state.get("hook_type"),
-            post_format=final_state.get("post_format"),
-            ai_score=final_state.get("ai_score"),
-            needs_review=final_state.get("needs_review", False),
-            sources=sources_list,
-            caption=draft.get("post_text", ""),
-            hashtags=draft.get("hashtags", []),
-            image_spec=image_spec,
-            llm_model=settings.LLM_MODEL,
-            prompt_version=PROMPT_VERSION,
+            commit=True,
         )
-        db.add(post)
-        db.commit()
         db.refresh(post)
 
         run.status = "succeeded"
         run.post_id = post.id
+        run.error_code = None
+        run.error_category = None
+        run.error_detail = None
+        run.error_reason = None
+        run.real_error = None
+        run.failed_stage = None
         run.finished_at = datetime.datetime.now(datetime.timezone.utc)
         if run.started_at:
             run.duration = round((run.finished_at - run.started_at).total_seconds(), 2)

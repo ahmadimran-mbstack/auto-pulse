@@ -891,6 +891,90 @@ export async function fetchPostImageBlob(
   return await response.blob();
 }
 
+// Fetches a rendered profile-card preview for a LinkedIn export preset
+export async function fetchProfileCardPreview(
+  id: string,
+  preset: string,
+  isRetry: boolean = false
+): Promise<Blob> {
+  const token = await getFreshToken(isRetry);
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/preview.png?preset=${encodeURIComponent(preset)}`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({ reason: "missing_token", url, status: 401 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    setReconnecting(true);
+    throw new ApiClientError(503, {
+      code: "service_unavailable",
+      message: "We can't reach the server right now. Try again in a moment.",
+    });
+  }
+
+  if (response.status === 401) {
+    clearCachedToken();
+    if (!isRetry) return fetchProfileCardPreview(id, preset, true);
+    return handleUnauthorizedOrMissingToken({
+      reason: "backend_401",
+      url,
+      status: response.status,
+    });
+  }
+  if (!response.ok) {
+    const json = await response.json().catch(() => ({}));
+    throw new ApiClientError(response.status, {
+      code: json?.detail?.code || "preview_error",
+      message: json?.detail?.message || "Failed to load the LinkedIn preview.",
+    });
+  }
+  return await response.blob();
+}
+
+// Exports a profile card PNG after explicit photo-permission confirmation
+export async function exportProfileCard(id: string, preset: string): Promise<Blob> {
+  const token = await getFreshToken();
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/export`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({ reason: "missing_token", url, status: 401 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ preset, permission_confirmed: true }),
+    });
+  } catch {
+    setReconnecting(true);
+    throw new ApiClientError(503, {
+      code: "service_unavailable",
+      message: "We can't reach the server right now. Try again in a moment.",
+    });
+  }
+
+  if (!response.ok) {
+    const json = await response.json().catch(() => ({}));
+    throw new ApiClientError(response.status, {
+      code: json?.detail?.code || "export_error",
+      message: json?.detail?.message || "Failed to export the image.",
+    });
+  }
+  return await response.blob();
+}
+
 // Submits a user decision (approved or rejected) for a draft post
 export async function submitPostDecision(
   id: string,

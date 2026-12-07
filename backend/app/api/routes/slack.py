@@ -350,6 +350,11 @@ async def handle_slack_interactive_actions(
             slack_service.handle_block_action(payload_dict, db=db)
         except Exception as exc:
             logger.error(f"Error executing handle_block_action: {exc}")
+    elif payload_dict.get("type") == "view_submission":
+        try:
+            slack_service.handle_view_submission(payload_dict, db=db)
+        except Exception as exc:
+            logger.error(f"Error executing handle_view_submission: {exc}")
 
     return Response(status_code=status.HTTP_200_OK)
 

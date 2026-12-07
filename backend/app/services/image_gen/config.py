@@ -51,13 +51,25 @@ TEST_CARDS_DIR: Path = GENERATED_IMAGES_DIR / "test_cards"
 
 
 def is_image_live() -> bool:
-    """Mock mode is the default; live calls happen only when IMAGE_LIVE == 'true'."""
-    return os.environ.get("IMAGE_LIVE", "false").strip().lower() == "true"
+    """Mock mode is the default; live calls require IMAGE_LIVE=true."""
+    value = os.environ.get("IMAGE_LIVE")
+    if value is not None:
+        return value.strip().lower() == "true"
+
+    from app.core.config import settings
+
+    return settings.IMAGE_LIVE
 
 
 def get_openai_api_key() -> str:
-    """Read OPENAI_API_KEY from environment only. Never print or log it."""
-    return os.environ.get("OPENAI_API_KEY", "").strip()
+    """Read OPENAI_API_KEY from the process environment or backend settings."""
+    value = os.environ.get("OPENAI_API_KEY")
+    if value:
+        return value.strip()
+
+    from app.core.config import settings
+
+    return (settings.OPENAI_API_KEY or "").strip()
 
 
 def get_token_prices(model: str) -> Dict[str, float]:

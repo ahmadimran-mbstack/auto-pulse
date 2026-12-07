@@ -419,6 +419,8 @@ def render_notification_template(
             first_comment=payload.get("first_comment"),
             publish_notice=payload.get("publish_notice"),
             has_image=bool(payload.get("has_image", True)),
+            image_alt_text=payload.get("image_alt_text"),
+            can_regenerate=bool(payload.get("can_regenerate", False)),
         )
 
     if notification_type == "slack_disconnect":
