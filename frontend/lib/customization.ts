@@ -234,3 +234,196 @@ export async function activateCustomizationVersion(id: string): Promise<Compiled
     method: "POST",
   });
 }
+
+export interface BrandWarning {
+  missing: string[];
+  message: string;
+  action_label: string;
+  action_path: string;
+}
+
+export interface BrandKitDetails {
+  brand_name: string;
+  website_url: string;
+  domain: string;
+  primary_color: string;
+  secondary_color: string;
+  effective_primary: string;
+  effective_secondary: string;
+  has_logo: boolean;
+  logo_url: string | null;
+  has_profile_photo: boolean;
+  profile_photo_url: string | null;
+  profile_photo_short_side_px: number | null;
+  profile_photo_low_resolution: boolean;
+  profile_photo_min_short_side_px: number;
+  profile_photo_consent_at: string | null;
+  profile_photo_consent_version: number | null;
+  use_profile_photo_in_posts: boolean;
+  profile_photo_mode: "real_cutout" | "character_avatar" | "ai_scene";
+  profile_photo_character_consent_at: string | null;
+  has_profile_character: boolean;
+  profile_photo_character_style: string | null;
+  profile_photo_character_version: number;
+  profile_photo_character_url: string | null;
+  profile_photo_scene_consent_at: string | null;
+  has_profile_scene: boolean;
+  profile_photo_scene_style: string | null;
+  profile_photo_scene_version: number;
+  profile_photo_scene_url: string | null;
+  missing: string[];
+  brand_warning: BrandWarning | null;
+}
+
+export async function getBrandDetails(): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand");
+}
+
+export async function updateBrandDetails(payload: {
+  brand_name?: string;
+  website_url?: string;
+  primary_color?: string;
+  secondary_color?: string;
+}): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadBrandLogo(file: File): Promise<BrandKitDetails> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${base}/customization/brand/logo`, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  });
+  if (!res.ok) {
+    let msg = "Logo upload failed.";
+    try {
+      const err = await res.json();
+      msg = err?.detail?.message || err?.detail || msg;
+    } catch { }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function deleteBrandLogo(): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/logo", {
+    method: "DELETE",
+  });
+}
+
+export async function fetchBrandLogoBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/logo`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function uploadProfilePhoto(file: File): Promise<BrandKitDetails> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${base}/customization/brand/profile-photo`, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  });
+  if (!res.ok) {
+    let msg = "Profile picture upload failed.";
+    try {
+      const err = await res.json();
+      msg = err?.detail?.message || err?.detail || msg;
+    } catch { }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function deleteProfilePhoto(): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/profile-photo", {
+    method: "DELETE",
+  });
+}
+
+export async function generateProfileScene(style: "laptop_desk" | "studio" | "stage_talk" | "outdoor"): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/profile-photo/scene/generate", {
+    method: "POST",
+    body: JSON.stringify({ style }),
+  });
+}
+
+export async function fetchProfileSceneBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/profile-photo/scene`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function generateProfileCharacter(style: "3d_avatar" | "flat_vector" | "comic"): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/profile-photo/character/generate", {
+    method: "POST",
+    body: JSON.stringify({ style }),
+  });
+}
+
+export async function fetchProfileCharacterBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/profile-photo/character`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function fetchProfilePhotoBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/profile-photo`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function fetchProfileCardPreviewBlobUrl(): Promise<string | null> {
+  const token = await getFreshToken();
+  const base = env.apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/customization/brand/profile-photo/card-preview`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function updateProfilePhotoSettings(payload: {
+  consent_confirmed?: boolean;
+  use_in_posts?: boolean;
+  photo_mode?: "real_cutout" | "character_avatar" | "ai_scene";
+  character_consent_confirmed?: boolean;
+  character_style?: "3d_avatar" | "flat_vector" | "comic";
+  scene_consent_confirmed?: boolean;
+}): Promise<BrandKitDetails> {
+  return apiCall<BrandKitDetails>("/customization/brand/profile-photo/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}

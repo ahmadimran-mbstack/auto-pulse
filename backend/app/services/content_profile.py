@@ -18,14 +18,16 @@ CACHE_TTL_SECONDS = 86400  # 24 hours
 
 
 def _derive_default_goals(role: Optional[str], industry: Optional[str], tone: Optional[str]) -> str:
-    role_str = role or "technology leader"
-    ind_str = industry or "software engineering"
-    return f"Establish domain authority as a {role_str} in {ind_str}, share practical engineering insights, and build high-signal engagement with peers."
+    if not role and not industry:
+        return "not provided"
+    role_str = role or "not provided"
+    ind_str = industry or "not provided"
+    return f"Share practical insights as {role_str} in {ind_str}."
 
 
 def _derive_default_location(timezone: Optional[str]) -> str:
     if not timezone:
-        return "Global / Remote"
+        return "not provided"
     tz = timezone.replace("_", " ")
     if "/" in tz:
         parts = tz.split("/")
@@ -34,27 +36,27 @@ def _derive_default_location(timezone: Optional[str]) -> str:
 
 
 def build_default_content_profile(user_id: str, profile: Optional[Profile] = None) -> Dict[str, Any]:
-    """Builds a clean content profile dictionary with reliable defaults so the pipeline never crashes."""
-    role_title = (getattr(profile, "role_title", None) or "").strip() or "Technology Leader"
-    industry = (getattr(profile, "industry", None) or "").strip() or "Software Engineering"
-    niche_description = (getattr(profile, "niche_description", None) or "").strip() or f"Practitioner insights, system design trade-offs, and technical lessons in {industry}."
-    audience = (getattr(profile, "audience", None) or "").strip() or "Engineering leaders, software architects, and technical decision makers"
-    tone = (getattr(profile, "tone", None) or "").strip() or "direct"
+    """Builds a clean content profile dictionary without inventing generic industry/role defaults."""
+    role_title = (getattr(profile, "role_title", None) or "").strip() or "not provided"
+    industry = (getattr(profile, "industry", None) or "").strip() or "not provided"
+    niche_description = (getattr(profile, "niche_description", None) or "").strip() or "not provided"
+    audience = (getattr(profile, "audience", None) or "").strip() or "not provided"
+    tone = (getattr(profile, "tone", None) or "").strip() or "plain, direct"
 
     topics_include = [t.strip() for t in (getattr(profile, "topics_include", None) or []) if t and t.strip()]
-    if not topics_include:
-        topics_include = [industry, "System Architecture", "Production Reliability"]
-
     topics_avoid = [t.strip() for t in (getattr(profile, "topics_avoid", None) or []) if t and t.strip()]
 
-    voice_notes = (getattr(profile, "voice_notes", None) or "").strip() or "Analytical, practitioner-first, grounded in concrete trade-offs, zero fluff."
+    voice_notes = (getattr(profile, "voice_notes", None) or "").strip() or "not provided"
     sample_posts = (getattr(profile, "sample_posts", None) or "").strip()
-    display_name = (getattr(profile, "display_name", None) or "").strip() or "Creator"
-    brand_name = (getattr(profile, "brand_name", None) or "").strip() or "AutoPulse"
+    display_name = (getattr(profile, "display_name", None) or "").strip() or "not provided"
+    raw_brand = (getattr(profile, "brand_name", None) or "").strip()
+    brand_name = "not provided" if (not raw_brand or raw_brand.lower() in {"ai", "autopulse"}) else raw_brand
     timezone = (getattr(profile, "timezone", None) or "").strip() or "UTC"
 
     # Fields currently missing from profiles table schema:
-    goals = _derive_default_goals(role_title, industry, tone)
+    raw_role = (getattr(profile, "role_title", None) or "").strip()
+    raw_ind = (getattr(profile, "industry", None) or "").strip()
+    goals = _derive_default_goals(raw_role, raw_ind, tone)
     location = _derive_default_location(timezone)
     language = "English"
 

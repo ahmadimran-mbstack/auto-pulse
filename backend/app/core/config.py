@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     LLM_MODEL_DRAFTER: str = "gemini-3.5-flash-lite"
     LLM_MODEL_FINDER: str = "gemini-3.5-flash-lite"
     LLM_MODEL_GTM: str = "gemini-3.5-flash-lite"
+    GROQ_API_KEY: Optional[str] = None
+    GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-120b"
+    LLM_CALL_TIMEOUT_SECONDS: float = 30.0
+    TOTAL_RUN_TIMEOUT_SECONDS: float = 240.0
 
     # Multi-agent thresholds and iteration bounds
     AI_SCORE_THRESHOLD: int = 15
@@ -191,7 +195,9 @@ class Settings(BaseSettings):
     S3_REGION: str = "auto"
     RETAIN_ORIGINALS: bool = True
 
-    # Embeddings & retrieval (Hugging Face Inference API)
+    # Embeddings & retrieval (Gemini Embedding API)
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    GEMINI_EMBEDDING_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
     HF_EMBEDDING_API_KEY: Optional[str] = None
     HF_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     HF_EMBEDDING_PROVIDER: str = "hf-inference"
@@ -204,6 +210,7 @@ class Settings(BaseSettings):
     RETRIEVAL_FACTS_TOP_K: int = 8
     RETRIEVAL_EXEMPLARS_TOP_K: int = 3
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
+    ENABLE_IMAGES: bool = True
 
     @field_validator("STORAGE_BACKEND")
     @classmethod

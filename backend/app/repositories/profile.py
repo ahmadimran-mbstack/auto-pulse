@@ -256,12 +256,6 @@ def complete_onboarding(
         missing_fields["niche_description"] = "Niche description is required to complete onboarding."
     if not profile.tone:
         missing_fields["tone"] = "Tone is required to complete onboarding."
-    if not profile.timezone:
-        missing_fields["timezone"] = "Timezone is required to complete onboarding."
-    if not profile.post_time:
-        missing_fields["post_time"] = "Post time is required to complete onboarding."
-    if not profile.post_days or len(profile.post_days) == 0:
-        missing_fields["post_days"] = "Select at least one post day to complete onboarding."
 
     if missing_fields:
         return None, missing_fields

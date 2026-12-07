@@ -367,7 +367,7 @@ export function TestLabPanel() {
     {
       key: "approve",
       title: "2. Send for approval",
-      desc: "Dispatches the real Slack approval message.",
+      desc: "Dispatches the real Slack/Email approval message.",
       status: activeRun?.approve_status ?? "pending",
       scheduledIso: activeRun?.approve_at,
       startedIso: activeRun?.approve_started_at,

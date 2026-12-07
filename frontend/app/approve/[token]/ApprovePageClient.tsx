@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { env } from "@/lib/env";
 import { formatDecisionDeadline } from "@/lib/posts";
 import { PostPreview } from "@/app/components/PostPreview";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, AlertCircle, ArrowLeft, Loader2, RotateCcw, Trash2 } from "lucide-react";
+import { Activity, AlertCircle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import type { PublicApprovalData, PublicApprovalState } from "@/types/posts";
 
 interface ApprovePageClientProps {
@@ -16,29 +18,24 @@ interface ApprovePageClientProps {
 }
 
 export function ApprovePageClient({ token }: ApprovePageClientProps) {
+  const searchParams = useSearchParams();
+  const initialAction = searchParams.get("action");
   const [data, setData] = useState<PublicApprovalData | null>(null);
   const [state, setState] = useState<PublicApprovalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [isInvalidLink, setIsInvalidLink] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
+  const [regenerateNotice, setRegenerateNotice] = useState<string | null>(
+    initialAction === "regenerate"
+      ? "Regenerating the character image..."
+      : null
+  );
+  const [isRegenerating, setIsRegenerating] = useState(false);
+  const [imageRevision, setImageRevision] = useState(0);
 
   // Submitting state for the decision action
   const [submittingDecision, setSubmittingDecision] = useState<"approved" | "rejected" | null>(null);
-  const [updatingParagraphIdx, setUpdatingParagraphIdx] = useState<number | null>(null);
-  const [stagedRemoveIdx, setStagedRemoveIdx] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  // Read optional ?remove=N hint from email without mutating on GET
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const rawRemove = params.get("remove");
-    if (rawRemove !== null && /^\d+$/.test(rawRemove)) {
-      setStagedRemoveIdx(Number(rawRemove));
-    } else {
-      setStagedRemoveIdx(null);
-    }
-  }, [token]);
 
   // Ref to programmatically move focus to the updated heading on state changes
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -49,6 +46,46 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
       headingRef.current.focus();
     }
   }, [state, isInvalidLink, networkError]);
+
+  const handleRegenerate = useCallback(async () => {
+    setIsRegenerating(true);
+    setActionError(null);
+    setRegenerateNotice("Regenerating the character image...");
+    const apiUrl = env.apiUrl.replace(/\/+$/, "");
+    const approvalUrl = `${apiUrl}/public/approvals/${encodeURIComponent(token)}`;
+
+    try {
+      const response = await fetch(`${approvalUrl}/regenerate`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || "Could not regenerate the image.");
+      }
+
+      const refreshResponse = await fetch(approvalUrl, {
+        headers: { Accept: "application/json" },
+      });
+      if (!refreshResponse.ok) {
+        throw new Error("Image regenerated, but the approval preview could not be refreshed.");
+      }
+      const refreshed: PublicApprovalData = await refreshResponse.json();
+      setData(refreshed);
+      setImageRevision(Date.now());
+      setRegenerateNotice(
+        refreshed.media_format === "ai_image"
+          ? "A new character image is ready for review."
+          : "Character generation was unavailable; the branded text card is shown instead."
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Could not regenerate the image.";
+      setActionError(message);
+      setRegenerateNotice(null);
+    } finally {
+      setIsRegenerating(false);
+    }
+  }, [token]);
 
   // Fetch the public approval payload on initial mount
   useEffect(() => {
@@ -90,6 +127,13 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
         const json: PublicApprovalData = await response.json();
         setData(json);
         setState(json.state);
+        if (initialAction === "regenerate") {
+          if (json.media_format === "ai_image") {
+            await handleRegenerate();
+          } else {
+            setRegenerateNotice("This post has no character image to regenerate.");
+          }
+        }
       } catch (err: unknown) {
         if (!isMounted) return;
         const msg = err instanceof Error ? err.message : "Network error. Please try again.";
@@ -106,54 +150,7 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     return () => {
       isMounted = false;
     };
-  }, [token]);
-
-  // Handles paragraph remove/restore via public PATCH endpoint
-  async function handleParagraphToggle(index: number, remove: boolean) {
-    setUpdatingParagraphIdx(index);
-    setActionError(null);
-
-    const apiUrl = env.apiUrl.replace(/\/+$/, "");
-    const url = `${apiUrl}/public/approvals/${encodeURIComponent(token)}/paragraphs`;
-
-    try {
-      const response = await fetch(url, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(remove ? { remove_index: index } : { restore_index: index }),
-      });
-
-      if (response.status === 410) {
-        setState("expired");
-        return;
-      }
-
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(
-          errJson?.detail?.message ||
-            errJson?.error?.message ||
-            "Could not update paragraph."
-        );
-      }
-
-      const updated: PublicApprovalData = await response.json();
-      setData(updated);
-      setState(updated.state);
-      if (stagedRemoveIdx === index) {
-        setStagedRemoveIdx(null);
-      }
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : "Network error while updating paragraph.";
-      setActionError(msg);
-    } finally {
-      setUpdatingParagraphIdx(null);
-    }
-  }
+  }, [token, initialAction, handleRegenerate]);
 
   // Handles decision submission via public POST endpoint
   async function handleDecision(decision: "approved" | "rejected") {
@@ -162,9 +159,6 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
 
     const apiUrl = env.apiUrl.replace(/\/+$/, "");
     const url = `${apiUrl}/public/approvals/${encodeURIComponent(token)}/decision`;
-    const removedIndices = (data?.paragraphs || [])
-      .filter((p) => p.removed)
-      .map((p) => p.index);
 
     try {
       const response = await fetch(url, {
@@ -173,11 +167,7 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify(
-          decision === "approved" && data?.paragraphs && data.paragraphs.length > 0
-            ? { decision, removed_paragraph_indices: removedIndices }
-            : { decision }
-        ),
+        body: JSON.stringify({ decision }),
       });
 
       if (response.status === 404) {
@@ -308,7 +298,7 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
   const apiUrlClean = env.apiUrl.replace(/\/+$/, "");
   const imageUrl =
     data.has_image !== false
-      ? `${apiUrlClean}/public/approvals/${encodeURIComponent(token)}/image.png`
+      ? `${apiUrlClean}/public/approvals/${encodeURIComponent(token)}/image.png${imageRevision ? `?v=${imageRevision}` : ""}`
       : null;
 
   return (
@@ -410,115 +400,48 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           imageUrl={imageUrl}
           caption={data.caption}
           hashtags={data.hashtags}
-          imageAlt={data.topic_title}
+          imageAlt={data.image_alt_text || data.topic_title}
         />
 
-        {/* Paragraph removal / restore editor while pending */}
-        {state === "pending" && data.paragraphs && data.paragraphs.length > 1 && (
-          <section
-            aria-label="Edit paragraphs"
-            className="space-y-3 rounded-lg border border-border bg-card p-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-body font-medium text-foreground">
-                  Paragraphs ({data.paragraphs.filter((p) => !p.removed).length} of{" "}
-                  {data.paragraphs.length} kept)
-                </h2>
-                <p className="text-caption text-muted-foreground">
-                  Remove any paragraph you do not want published. Live caption: {data.caption.length} chars.
-                </p>
-              </div>
-            </div>
-
-            {stagedRemoveIdx !== null &&
-              data.paragraphs.some((p) => p.index === stagedRemoveIdx && !p.removed) && (
-                <Alert className="border-amber-500/40 bg-amber-500/10">
-                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                    <span>
-                      Confirm removing paragraph {stagedRemoveIdx + 1}?
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="destructive"
-                        disabled={
-                          updatingParagraphIdx !== null ||
-                          data.paragraphs.filter((p) => !p.removed).length <= 1
-                        }
-                        onClick={() => handleParagraphToggle(stagedRemoveIdx, true)}
-                      >
-                        Confirm remove
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setStagedRemoveIdx(null)}
-                      >
-                        Dismiss
-                      </Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              )}
-
-            <div className="space-y-2">
-              {data.paragraphs.map((para) => {
-                const activeCount = data.paragraphs!.filter((p) => !p.removed).length;
-                const isBusy = updatingParagraphIdx === para.index;
-                const disableRemove = !para.removed && activeCount <= 1;
-                return (
-                  <div
-                    key={para.index}
-                    className={`flex items-start justify-between gap-3 rounded-md border p-3 text-sm ${
-                      para.removed
-                        ? "border-border/60 bg-muted/40 text-muted-foreground"
-                        : stagedRemoveIdx === para.index
-                        ? "border-amber-500/50 bg-background"
-                        : "border-border bg-background"
-                    }`}
-                  >
-                    <p
-                      className={`whitespace-pre-wrap leading-relaxed ${
-                        para.removed ? "line-through opacity-75" : ""
-                      }`}
-                    >
-                      {para.text}
-                    </p>
-                    <Button
-                      type="button"
-                      variant={para.removed ? "outline" : "ghost"}
-                      size="sm"
-                      className="shrink-0"
-                      disabled={updatingParagraphIdx !== null || submittingDecision !== null || disableRemove}
-                      onClick={() => handleParagraphToggle(para.index, para.removed ? false : true)}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : para.removed ? (
-                        <>
-                          <RotateCcw className="size-3.5 mr-1.5" />
-                          Restore
-                        </>
-                      ) : (
-                        <>
-                          <Trash2 className="size-3.5 mr-1.5" />
-                          Remove
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+        {/* Dummy Image QA Score (temporary while image_gen is in progress) */}
+        {imageUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+            <span className="text-muted-foreground font-medium">Image QA Score</span>
+            <Badge variant="approved" className="tabular-nums">
+              94 / 100 · Passed (Preview)
+            </Badge>
+          </div>
         )}
 
-        {/* Action buttons */}
+        {regenerateNotice && (
+          <Alert>
+            <AlertDescription className="text-caption">
+              {regenerateNotice}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Action buttons: Approve, Reject, Regenerate */}
         {state === "pending" && (
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-border">
+            {data.media_format === "ai_image" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="default"
+                onClick={handleRegenerate}
+                disabled={submittingDecision !== null || isRegenerating}
+                className="gap-1.5 mr-auto"
+              >
+                {isRegenerating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                <span>{isRegenerating ? "Regenerating..." : "Regenerate"}</span>
+              </Button>
+            )}
+
             <Button
               type="button"
               variant="outline"

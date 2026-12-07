@@ -92,6 +92,9 @@ DETECTOR_HUMAN_PROMPT = """# USER CUSTOM INSTRUCTIONS (highest priority, must fo
 {business_facts}
 
 # POST TYPE FOR THIS RUN: {post_type}
+# MANDATORY TOPIC (if set): {topic_hint}
+# TARGET AUDIENCE: {audience}
+# TONE: {tone}
 
 Evaluate this post against the allowed sources, user rules, and business facts:
 
@@ -116,6 +119,10 @@ DETECTOR_PROMPT = ChatPromptTemplate.from_messages(
         ("system", DETECTOR_SYSTEM_PROMPT),
         ("human", DETECTOR_HUMAN_PROMPT),
     ]
+).partial(
+    topic_hint="None.",
+    audience="not provided",
+    tone="plain, direct",
 )
 
 
@@ -188,6 +195,9 @@ def evaluate_post(
     playbook_rules: str = "",
     business_facts: str = "",
     post_type: str = "technical_explainer",
+    topic_hint: Optional[str] = None,
+    audience: str = "not provided",
+    tone: str = "plain, direct",
 ) -> DetectionResult:
     """Evaluates post text through both deterministic code scanner and LLM judge.
     Final score = max(deterministic_score, llm_score).
@@ -238,28 +248,27 @@ def evaluate_post(
             "playbook_rules": playbook_rules or "None.",
             "business_facts": business_facts or "None.",
             "post_type": post_type,
+            "topic_hint": (topic_hint or "").strip() or "None.",
+            "audience": audience or "not provided",
+            "tone": tone or "plain, direct",
             "post_text": post_text,
             "sources_text": sources_text,
             "patterns_summary": _format_patterns_summary(),
         }
 
-        structured_model = model.with_structured_output(DetectorLLMOutput, include_raw=True)
-        chain = DETECTOR_PROMPT | structured_model
-
-        # Attempt up to 2 calls (1 initial + 1 retry on validation failure)
-        attempts = 0
+        from app.services.llm_client import call_llm_prompt
         parsed_output: Optional[DetectorLLMOutput] = None
-        last_error = None
-
-        while attempts < 2 and parsed_output is None:
-            attempts += 1
-            try:
-                res = chain.invoke(prompt_input)
-                parsed_output = res.get("parsed")
-                if parsed_output is None and res.get("parsing_error"):
-                    last_error = str(res.get("parsing_error"))
-            except Exception as exc:
-                last_error = str(exc)
+        try:
+            parsed_output = call_llm_prompt(
+                role="detector",
+                prompt=DETECTOR_PROMPT,
+                params=prompt_input,
+                schema=DetectorLLMOutput,
+                node="detector",
+                primary_client=model if hasattr(model, "invoke") else None,
+            )
+        except Exception as exc:
+            logger.warning(f"Detector LLM failed via call_llm: {exc}")
 
         if parsed_output is not None:
             llm_score = parsed_output.llm_score

@@ -1,4 +1,4 @@
-"""Embedding provider abstraction and Hugging Face Inference API client."""
+"""Embedding provider abstraction and Gemini Embedding API client."""
 
 import hashlib
 import logging
@@ -47,8 +47,8 @@ def cosine_similarity(a: List[float], b: List[float]) -> float:
     return dot / (na * nb)
 
 
-class HFInferenceEmbeddings:
-    """Hugging Face Inference Providers (hf-inference) feature-extraction client."""
+class GeminiEmbeddings:
+    """Google Gemini Embedding API client (gemini-embedding-001)."""
 
     def __init__(
         self,
@@ -58,22 +58,18 @@ class HFInferenceEmbeddings:
         dim: Optional[int] = None,
         batch_size: Optional[int] = None,
         timeout_seconds: Optional[int] = None,
-        query_prefix: Optional[str] = None,
     ):
-        self.api_key = api_key or settings.HF_EMBEDDING_API_KEY or ""
-        self.model_id = model_id or settings.HF_EMBEDDING_MODEL
-        self.base_url = (base_url or settings.HF_EMBEDDING_BASE_URL).rstrip("/")
+        self.api_key = api_key or settings.LLM_API_KEY or ""
+        self.model_id = model_id or settings.GEMINI_EMBEDDING_MODEL
+        self.base_url = (base_url or settings.GEMINI_EMBEDDING_BASE_URL).rstrip("/")
         self.dim = dim or settings.EMBEDDING_DIM
-        self.batch_size = max(1, batch_size or settings.EMBEDDING_BATCH_SIZE)
+        self.batch_size = max(1, min(100, batch_size or settings.EMBEDDING_BATCH_SIZE))
         self.timeout_seconds = float(timeout_seconds or settings.EMBEDDING_TIMEOUT_SECONDS)
-        self.query_prefix = (
-            query_prefix if query_prefix is not None else settings.EMBEDDING_QUERY_PREFIX
-        )
         self._consecutive_failures = 0
         self._circuit_open_until = 0.0
 
     def _endpoint(self) -> str:
-        return f"{self.base_url}/{self.model_id}/pipeline/feature-extraction"
+        return f"{self.base_url}/{self.model_id}:batchEmbedContents"
 
     def _check_circuit(self) -> None:
         if time.time() < self._circuit_open_until:
@@ -88,57 +84,57 @@ class HFInferenceEmbeddings:
         if self._consecutive_failures >= 5:
             self._circuit_open_until = time.time() + 60.0
 
-    def _call_batch(self, texts: List[str]) -> List[List[float]]:
+    def _call_batch(self, texts: List[str], task_type: str = "RETRIEVAL_DOCUMENT") -> List[List[float]]:
         self._check_circuit()
         if not self.api_key:
-            raise EmbeddingConfigError("HF_EMBEDDING_API_KEY is not configured")
+            raise EmbeddingConfigError("LLM_API_KEY (Gemini API key) is not configured")
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
         payload = {
-            "inputs": texts,
-            "options": {"wait_for_model": True},
+            "requests": [
+                {
+                    "model": f"models/{self.model_id}",
+                    "content": {"parts": [{"text": t}]},
+                    "taskType": task_type,
+                    "outputDimensionality": self.dim,
+                }
+                for t in texts
+            ]
         }
 
         last_exc: Optional[Exception] = None
         for attempt in range(3):
             try:
                 with httpx.Client(timeout=self.timeout_seconds) as client:
-                    resp = client.post(self._endpoint(), headers=headers, json=payload)
+                    resp = client.post(
+                        self._endpoint(),
+                        params={"key": self.api_key},
+                        headers={"Content-Type": "application/json"},
+                        json=payload,
+                    )
 
                 if resp.status_code in (429, 503):
                     retry_after = float(resp.headers.get("Retry-After", "0") or 0)
-                    try:
-                        est = float((resp.json() or {}).get("estimated_time", 0) or 0)
-                    except Exception:
-                        est = 0.0
-                    wait = min(10.0, max(1.0 * (2**attempt), retry_after, min(est, 5.0)))
+                    wait = min(10.0, max(1.0 * (2**attempt), retry_after))
                     if attempt < 2:
                         time.sleep(wait)
                         continue
                     self._record_failure()
-                    raise EmbeddingError(f"HF embedding HTTP {resp.status_code}: {resp.text[:200]}")
+                    raise EmbeddingError(f"Gemini embedding HTTP {resp.status_code}: {resp.text[:200]}")
 
                 if resp.status_code >= 400:
                     self._record_failure()
-                    raise EmbeddingError(f"HF embedding HTTP {resp.status_code}: {resp.text[:200]}")
+                    raise EmbeddingError(f"Gemini embedding HTTP {resp.status_code}: {resp.text[:200]}")
 
                 data = resp.json()
-                # Single input can return 1D vector; batch returns 2D list of vectors
-                if data and isinstance(data[0], (int, float)):
-                    vectors = [data]
-                else:
-                    vectors = data
-
-                if len(vectors) != len(texts):
+                raw_embeddings = data.get("embeddings") or []
+                if len(raw_embeddings) != len(texts):
                     raise EmbeddingError(
-                        f"HF embedding count mismatch: expected {len(texts)}, got {len(vectors)}"
+                        f"Gemini embedding count mismatch: expected {len(texts)}, got {len(raw_embeddings)}"
                     )
 
                 normalized: List[List[float]] = []
-                for vec in vectors:
+                for item in raw_embeddings:
+                    vec = item.get("values") if isinstance(item, dict) else None
                     if not isinstance(vec, list) or len(vec) != self.dim:
                         got = len(vec) if isinstance(vec, list) else type(vec).__name__
                         raise EmbeddingConfigError(
@@ -156,7 +152,7 @@ class HFInferenceEmbeddings:
                     time.sleep(1.0 * (2**attempt))
 
         self._record_failure()
-        raise EmbeddingError(f"HF embedding failed after retries: {last_exc}") from last_exc
+        raise EmbeddingError(f"Gemini embedding failed after retries: {last_exc}") from last_exc
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         if not texts:
@@ -164,12 +160,15 @@ class HFInferenceEmbeddings:
         out: List[List[float]] = []
         for i in range(0, len(texts), self.batch_size):
             batch = [t[:8000] if t else " " for t in texts[i : i + self.batch_size]]
-            out.extend(self._call_batch(batch))
+            out.extend(self._call_batch(batch, task_type="RETRIEVAL_DOCUMENT"))
         return out
 
     def embed_query(self, text: str) -> List[float]:
-        prefixed = f"{self.query_prefix}{text}" if self.query_prefix else text
-        return self.embed_documents([prefixed])[0]
+        return self._call_batch([text[:8000] if text else " "], task_type="RETRIEVAL_QUERY")[0]
+
+
+# Keep alias for any legacy imports
+HFInferenceEmbeddings = GeminiEmbeddings
 
 
 class FakeEmbeddings:
@@ -206,9 +205,9 @@ def get_embedding_provider() -> Optional[EmbeddingProvider]:
     global _EMBEDDING_PROVIDER
     if _EMBEDDING_PROVIDER is not None:
         return _EMBEDDING_PROVIDER
-    if not settings.HF_EMBEDDING_API_KEY:
+    if not settings.LLM_API_KEY:
         return None
-    _EMBEDDING_PROVIDER = HFInferenceEmbeddings()
+    _EMBEDDING_PROVIDER = GeminiEmbeddings()
     return _EMBEDDING_PROVIDER
 
 

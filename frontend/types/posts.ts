@@ -60,6 +60,13 @@ export interface PostPublicationItem {
   published_at: string | null;
 }
 
+export interface ProfileCardExportInfo {
+  preset: string;
+  source_short_side_px: number | null;
+  low_resolution: boolean;
+  min_short_side_px: number;
+}
+
 export interface PostDetail {
   id: string;
   status: PostStatus;
@@ -79,6 +86,8 @@ export interface PostDetail {
   approval?: PostApprovalItem | null;
   publications?: PostPublicationItem[];
   has_image?: boolean;
+  image_kind?: string | null;
+  profile_card?: ProfileCardExportInfo | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,5 +247,6 @@ export interface PublicApprovalData {
   expires_at: string | null;
   has_image?: boolean;
   media_format?: string;
+  image_alt_text?: string | null;
   paragraphs?: ApprovalParagraphItem[];
 }

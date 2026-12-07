@@ -5,16 +5,19 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
   CircleX,
   Copy,
+  Image as ImageIcon,
   LoaderCircle,
   PenLine,
   RotateCcw,
 } from "lucide-react";
+import { env } from "@/lib/env";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -97,6 +100,13 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   // Editor state & confirm-before-replace prompt state
   const [editorText, setEditorText] = React.useState<string>("");
   const [firstComment, setFirstComment] = React.useState<string>("");
+  const [postImageUrl, setPostImageUrl] = React.useState<string | null>(null);
+  const [brandWarning, setBrandWarning] = React.useState<{
+    missing: string[];
+    message: string;
+    action_label: string;
+    action_path: string;
+  } | null>(null);
   const [pendingPost, setPendingPost] = React.useState<{
     text: string;
     firstComment?: string;
@@ -242,23 +252,74 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     }
   }, [runData, elapsedSeconds]);
 
+  // A run can be briefly stamped interrupted/timed_out by a sibling process while the
+  // executor is still finishing. Polling stops at those terminal states, so reconcile once
+  // against the DB and let a genuine success replace the stale failure banner.
+  const reconciledStatusesRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    if (!userId || !runId || !runStatus) return;
+    const STALE_FAILURE_STATUSES = new Set(["failed_error", "failed", "timed_out", "interrupted"]);
+    if (!STALE_FAILURE_STATUSES.has(runStatus)) return;
+    if (reconciledStatusesRef.current.has(runId)) return;
+    reconciledStatusesRef.current.add(runId);
+    const timer = setTimeout(() => {
+      qc.refetchQueries({ queryKey: queryKeys.run(userId, runId) });
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [userId, runId, runStatus, qc]);
+
+  React.useEffect(() => {
+    const resultObj =
+      (runData?.result as Record<string, unknown> | undefined) ||
+      (runData?.best_draft as Record<string, unknown> | undefined);
+    if (!resultObj) return;
+    const imgUrlRaw = typeof resultObj.image_url === "string" ? resultObj.image_url : null;
+    if (imgUrlRaw) {
+      const resolved = imgUrlRaw.startsWith("http")
+        ? imgUrlRaw
+        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`;
+      setPostImageUrl(resolved);
+    }
+    if ("brand_warning" in resultObj) {
+      const bw = resultObj.brand_warning as
+        | { missing: string[]; message: string; action_label: string; action_path: string }
+        | null
+        | undefined;
+      setBrandWarning(bw ?? null);
+    }
+  }, [runData]);
+
   React.useEffect(() => {
     if (!runId || appliedRunId === runId) return;
 
     const completedEvt = [...events].reverse().find((e) => e.type === "run_completed");
     const draftObj =
-      (completedEvt?.payload?.final_post as Record<string, unknown> | undefined) ||
       (runStatus === "succeeded" || runStatus === "completed"
         ? (runData?.result as Record<string, unknown> | undefined) ||
-        (runData?.best_draft as Record<string, unknown> | undefined)
+          (runData?.best_draft as Record<string, unknown> | undefined)
         : runStatus === "cancelled"
           ? (runData?.best_draft as Record<string, unknown> | undefined)
-          : undefined);
+          : undefined) ||
+      (completedEvt?.payload?.final_post as Record<string, unknown> | undefined);
 
     const postText = draftObj?.post_text || draftObj?.caption;
     if (!postText || typeof postText !== "string") return;
 
     const fc = typeof draftObj?.first_comment === "string" ? draftObj.first_comment.trim() : "";
+    const imgUrlRaw = typeof draftObj?.image_url === "string" ? draftObj.image_url : null;
+    if (imgUrlRaw) {
+      const resolvedImgUrl = imgUrlRaw.startsWith("http")
+        ? imgUrlRaw
+        : `${env.apiUrl.replace(/\/$/, "")}${imgUrlRaw}`;
+      setPostImageUrl(resolvedImgUrl);
+    }
+    if (draftObj && "brand_warning" in draftObj) {
+      const bw = draftObj.brand_warning as
+        | { missing: string[]; message: string; action_label: string; action_path: string }
+        | null
+        | undefined;
+      setBrandWarning(bw ?? null);
+    }
 
     const meta: AgentDraftMetadata = {
       topic_title: (runData?.trace as Record<string, unknown> | undefined)?.topic_title as string | undefined,
@@ -577,6 +638,40 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
               />
             </CardContent>
           </Card>
+
+          {brandWarning && (
+            <div className="flex flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5 text-sm text-foreground">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+                <span>{brandWarning.message}</span>
+              </div>
+              <Button asChild type="button" size="sm" variant="outline">
+                <Link href={brandWarning.action_path || "/app/customize?tab=business"}>
+                  {brandWarning.action_label || "Add brand details"}
+                </Link>
+              </Button>
+            </div>
+          )}
+
+          {postImageUrl && (
+            <Card className="border border-border bg-card shadow-none rounded-lg">
+              <CardHeader className="p-4 sm:p-5 pb-3 border-b border-border flex flex-row items-center justify-between gap-2 space-y-0">
+                <div className="flex items-center gap-2">
+                  <ImageIcon className="size-4 text-muted-foreground" />
+                  <CardTitle className="text-sm font-medium text-foreground">
+                    Post image
+                  </CardTitle>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-5">
+                <img
+                  src={postImageUrl}
+                  alt="Generated post visual"
+                  className="w-full max-w-[420px] rounded-md border border-border object-contain"
+                />
+              </CardContent>
+            </Card>
+          )}
 
           {firstComment.trim().length > 0 && (
             <Card className="border border-border bg-card shadow-none rounded-lg">

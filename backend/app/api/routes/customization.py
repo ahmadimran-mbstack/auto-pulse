@@ -903,3 +903,167 @@ def activate_customization_version(
     except Exception:
         pass
     return JSONResponse(content=_build_context_view(db, user.id))
+
+
+def _brand_kit_response(user_id: str, db: Session) -> Dict[str, Any]:
+    from app.services.image_gen.brand_kit import get_brand_kit
+
+    kit = get_brand_kit(user_id, db=db)
+    has_logo = bool(kit.get("logo_thumb_key") or kit.get("logo_key"))
+    return {
+        "brand_name": kit["brand_name"],
+        "website_url": kit["website_url"],
+        "domain": kit["domain"],
+        "primary_color": kit["primary"] if kit["has_custom_colors"] else "",
+        "secondary_color": kit["secondary"] if kit["has_custom_colors"] else "",
+        "effective_primary": kit["primary"],
+        "effective_secondary": kit["secondary"],
+        "has_logo": has_logo,
+        "logo_url": "/customization/brand/logo" if has_logo else None,
+        "missing": kit["missing"],
+        "brand_warning": kit["brand_warning"],
+    }
+
+
+@router.get("/brand")
+def get_brand_details(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Dict[str, Any]:
+    return _brand_kit_response(user.id, db)
+
+
+@router.put("/brand")
+def update_brand_details(
+    payload: Dict[str, Any],
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import (
+        BrandValidationError,
+        validate_hex_or_raise,
+        validate_website_url_or_raise,
+    )
+
+    try:
+        primary_hex = validate_hex_or_raise(payload.get("primary_color"), "primary_color")
+        secondary_hex = validate_hex_or_raise(payload.get("secondary_color"), "secondary_color")
+        website_url = validate_website_url_or_raise(payload.get("website_url"))
+    except BrandValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_brand_details", "message": str(exc)},
+        ) from exc
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+
+    if "brand_name" in payload:
+        bn = str(payload.get("brand_name") or "").strip()
+        profile.brand_name = bn or None
+    if "primary_color" in payload:
+        profile.brand_primary_hex = primary_hex
+    if "secondary_color" in payload:
+        profile.brand_accent_hex = secondary_hex
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    if "website_url" in payload:
+        row = custom_repo.get_or_create_settings(db, user.id)
+        overrides = dict(row.overrides or {})
+        if website_url:
+            overrides["brand_website_url"] = website_url
+        else:
+            overrides.pop("brand_website_url", None)
+        row.overrides = overrides
+        row.updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    db.commit()
+    try:
+        from app.services.content_profile import invalidate_content_profile_cache
+
+        invalidate_content_profile_cache(user.id)
+    except Exception:
+        pass
+    return _brand_kit_response(user.id, db)
+
+
+@router.post("/brand/logo")
+async def upload_brand_logo(
+    file: UploadFile = File(...),
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import BrandValidationError, validate_and_process_logo
+
+    data = await file.read()
+    try:
+        orig_bytes, mime_type, ext, thumb_bytes = validate_and_process_logo(
+            data, filename=file.filename or ""
+        )
+    except BrandValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_logo", "message": str(exc)},
+        ) from exc
+
+    storage = get_storage_backend()
+    orig_key = f"brand_logos/{user.id}/original.{ext}"
+    thumb_key = f"brand_logos/{user.id}/thumb.png"
+    storage.put(orig_key, orig_bytes, content_type=mime_type)
+    storage.put(thumb_key, thumb_bytes, content_type="image/png")
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+    profile.brand_logo_key = orig_key
+    profile.brand_logo_thumb_key = thumb_key
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    return _brand_kit_response(user.id, db)
+
+
+@router.get("/brand/logo")
+def get_brand_logo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    key = (profile.brand_logo_thumb_key or profile.brand_logo_key) if profile else None
+    if not key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.")
+    storage = get_storage_backend()
+    try:
+        data = storage.get(key)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.") from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/brand/logo")
+def delete_brand_logo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile:
+        storage = get_storage_backend()
+        for k in (profile.brand_logo_key, profile.brand_logo_thumb_key):
+            if k:
+                try:
+                    storage.delete(k)
+                except Exception:
+                    pass
+        profile.brand_logo_key = None
+        profile.brand_logo_thumb_key = None
+        profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+        db.commit()
+    return _brand_kit_response(user.id, db)

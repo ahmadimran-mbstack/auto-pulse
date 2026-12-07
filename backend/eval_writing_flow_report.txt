@@ -1,0 +1,286 @@
+================================================================================
+AUTOPULSE NEW WRITING FLOW - 10-CASE EVALUATION HARNESS REPORT
+================================================================================
+
+CASE 1: Typed topic, very technical user details
+Topic Hint: 'Why slow replies lose paying customers' | Status: succeeded | Time: 74.08s
+Word Count: 138 | Longest Para (sentences): 2 | Reading Level: 6.68 | Jargon Count: 0 ([])
+Hook Score: 100.0 | AI Score: 30 | Rounds Used: 3 | LLM Calls: 23
+Checks Failed on the Way:
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 2.9 <= 3.5) (quote: 'Slow replies make buyers walk away fast.
+
+When your response time drags, potential buyers leave for a faster competitor. They want answers now while they have time to look.
+
+Picture a shop owner who makes callers wait on hold for ten minutes before hanging up. Nobody likes to feel ignored when they are trying to buy something.
+
+That same frustration happens digitally when a message sits in an inbox for hours. Customers assume you are too busy to help them right now.
+
+Speed signals reliability and care to a customer ready to spend money. A quick note builds trust before you even speak on the phone.
+
+Fixing your reply speed keeps those deals alive in your daily workflow. Every single message deserves a fast answer if you want to secure that sale.
+
+Fast communication protects your money.')
+  - AI detector (specificity): The post fails to open with the mandated concrete bottleneck about server cold-start wait times or mention ScaleGrid keeping warm copies ready, relying instead on generic retail analogies. (quote: 'Slow replies make buyers walk away fast.')
+  - AI detector (tone): The ending sounds like a generic motivational reminder rather than a technical practitioner explanation for business owners. (quote: 'Fast communication protects your money.')
+  - Paragraph 4 does not support one_idea: This paragraph drifts away from customer service and human response time into discussing heavy database queries and computer pages failing to open.
+  - Paragraph 5 does not support one_idea: This paragraph focuses on computer setup and technical user experience rather than the business reply speed losing customers.
+  - Paragraph 6 does not support one_idea: This paragraph suggests keeping warm copies ready, which focuses on technical caching or document generation rather than answering inquiries.
+  - Paragraph 7 does not support one_idea: This paragraph talks broadly about computer tools protecting money, which does not support the core idea.
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 2.8 <= 3.5) (quote: 'Why do buyers walk away after one slow reply?
+
+When your response time drags, potential buyers leave for a faster competitor. They move on because your system takes too long to load their query.
+
+Picture a shop owner who makes callers wait on hold for ten minutes before hanging up. Nobody likes to feel ignored when they are trying to buy something.
+
+That same frustration happens digitally when a heavy database query sits in a queue for hours. Users assume your computer is broken when the page fails to open.
+
+Speed signals reliability and care to a customer ready to spend money. A fast computer setup keeps the user experience smooth and keeps your sales numbers high.
+
+Fixing your reply speed keeps those deals alive in your daily workflow. Keeping warm copies ready stops the waiting game for good.
+
+Good computer tools protect your money.')
+  - AI detector (specificity): This ending is overly simplistic and generic, lacking the concrete technical authority expected from an infrastructure engineer. (quote: 'Good computer tools protect your money.')
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 2.8 <= 3.5) (quote: 'Why do buyers walk away after one slow reply?
+
+When your reply time drags, potential buyers leave for a faster competitor. They move on because waiting too long makes them lose trust.
+
+Picture a shop owner who makes callers wait on hold for ten minutes before hanging up. Nobody likes to feel ignored when they are trying to buy something.
+
+That same frustration happens digitally when a question sits unanswered in a crowded inbox for hours. People assume you are too busy to care about their project.
+
+Speed signals reliability and care to a customer ready to spend money. A fast team keeps the communication smooth and keeps your sales numbers high.
+
+Fixing your reply speed keeps those deals alive in your daily work routine. Fast messaging stops the waiting game for good.
+
+Quick replies protect your business income.')
+  - AI detector (structure): The playbook rule states to open with a concrete bottleneck. A general rhetorical question is a weak hook rather than a concrete infrastructure or operational bottleneck. (quote: 'Why do buyers walk away after one slow reply?')
+  - AI detector (specificity): Uses a generic retail analogy instead of concrete engineering or product facts related to the business. (quote: 'Picture a shop owner who makes callers wait on hold for ten minutes before hanging up.')
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 2.9 <= 3.5) (quote: 'An empty support queue kills your sales momentum.
+
+When your reply time drags, potential buyers leave for a faster competitor. They move on because waiting too long makes them lose trust.
+
+Picture a shop owner who makes callers wait on hold for ten minutes before hanging up. Nobody likes to feel ignored when they are trying to buy something.
+
+That same frustration happens digitally when a question sits unanswered in a crowded inbox for hours. People assume you are too busy to care about their project.
+
+Speed signals reliability and care to a customer ready to spend money. A fast team keeps the communication smooth and keeps your sales numbers high.
+
+Fixing your reply speed keeps those deals alive in your daily work routine. Fast messaging stops the waiting game for good.
+
+Quick replies protect your business income.')
+  - AI detector (structure): The hook touches on support queues and sales momentum, but misses mentioning the specific core business fact about ScaleGrid or cold-start wait times. (quote: 'An empty support queue kills your sales momentum.')
+  - AI detector (rhythm): The ending features a generic motivational wrap-up rather than a concrete technical conclusion or tie-in to server infrastructure and warm copies. (quote: 'Quick replies protect your business income.')
+Final Post:
+----------------------------------------
+An empty support queue kills your sales momentum.
+
+When your reply time drags, potential buyers leave for a faster competitor. They move on because waiting too long makes them lose trust.
+
+Picture a shop owner who makes callers wait on hold for ten minutes before hanging up. Nobody likes to feel ignored when they are trying to buy something.
+
+That same frustration happens digitally when a question sits unanswered in a crowded inbox for hours. People assume you are too busy to care about their project.
+
+Speed signals reliability and care to a customer ready to spend money. A fast team keeps the communication smooth and keeps your sales numbers high.
+
+Fixing your reply speed keeps those deals alive in your daily work routine. Fast messaging stops the waiting game for good.
+
+Quick replies protect your business income.
+----------------------------------------
+
+CASE 2: Typed topic, non-technical user details
+Topic Hint: 'Why seasonal checkups save money' | Status: succeeded | Time: 57.01s
+Word Count: 143 | Longest Para (sentences): 2 | Reading Level: 7.68 | Jargon Count: 0 ([])
+Hook Score: 100.0 | AI Score: 0 | Rounds Used: 3 | LLM Calls: 23
+Checks Failed on the Way:
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 3.0 <= 3.5) (quote: 'Most AC breakdowns start as tiny warning signs.
+
+Homeowners and property managers often skip routine seasonal checkups to save a little time. This busy habit leads to much bigger problems down the road.
+
+A neglected system works much harder than it should during peak weather. That extra strain wears out vital parts very fast.
+
+Picture a homeowner who skips a spring AC checkup only to pay for an expensive weekend compressor replacement in July. Summer heat turns small mechanical faults into total system failures.
+
+That emergency repair bill is always much higher than a basic preventive service visit. Paying a small fee today stops a massive bill tomorrow.
+
+Routine maintenance catches those small issues before they spiral out of control. Your local technician spots worn belts and low fluid levels right away.
+
+Preventive care keeps your equipment running smoothly all year. Smart property owners fix small things early to protect their hard earned money.')
+  - AI detector (structure): Uses a classic single-sentence hook line common in automated blogging templates. (quote: 'Most AC breakdowns start as tiny warning signs.')
+  - AI detector (specificity): This specific scenario and compressor replacement example are not grounded in the allowed business facts. (quote: 'Picture a homeowner who skips a spring AC checkup only to pay for an expensive weekend compressor replacement in July.')
+  - AI detector (vocabulary): Sounds a bit like a generic marketing cliché rather than a real neighbor talking. (quote: 'Smart property owners fix small things early to protect their hard earned money.')
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 2.8 <= 3.5) (quote: 'Seasonal checkups save you money.
+
+Property owners often skip routine seasonal checkups to save a little time and money. This busy habit leads to much bigger problems down the road.
+
+A neglected system works much harder than it should during peak weather. That extra strain wears out vital parts very fast.
+
+Imagine a homeowner who skips a spring visit and faces a sudden middle of the night failure. Summer heat turns small mechanical faults into total system breakdowns.
+
+That emergency repair bill is always much higher than a basic service visit. Paying a small fee today stops a massive bill tomorrow.
+
+Routine maintenance catches those small issues before they spiral out of control. Your local technician spots worn belts and low fluid levels right away.
+
+Preventive care keeps your equipment running smoothly all year long. Fixing small things early protects your hard earned cash.')
+  - AI detector (structure): The post violates the user custom instruction to write like talking to a neighbor by starting with a flat, essay-style thesis statement instead of a conversational opening. (quote: 'Seasonal checkups save you money.')
+  - AI detector (specificity): This scenario uses a generalized hypothetical instead of incorporating the required business facts such as ComfortFirst's flat pricing or fast response time. (quote: 'Imagine a homeowner who skips a spring visit and faces a sudden middle of the night failure.')
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 3.0 <= 3.5) (quote: 'Will your furnace fail tonight?
+
+Property owners often skip routine seasonal checkups to save a little time and money. This busy habit leads to much bigger problems down the road.
+
+A neglected system works much harder than it should during peak weather. That extra strain wears out vital parts very fast.
+
+Picture a homeowner who skips a spring checkup only to pay for an expensive emergency replacement in July. Summer heat turns small mechanical faults into total system breakdowns.
+
+That emergency repair bill is always much higher than a basic service visit. Paying a small fee today stops a massive bill tomorrow.
+
+Routine maintenance catches those small issues before they spiral out of control. Your local technician spots worn parts right away.
+
+Preventive care keeps your equipment running smoothly all year long. Fixing small things early protects your hard earned cash.')
+  - AI detector (rhythm): Uses a classic clickbait fear-based question hook typical of AI-generated marketing templates. (quote: 'Will your furnace fail tonight?')
+  - AI detector (specificity): Invents a generic hypothetical scenario not grounded in the allowed sources or business facts. (quote: 'Picture a homeowner who skips a spring checkup only to pay for an expensive emergency replacement in July.')
+  - AI detector (tone): Sounds like a generic proverb or motivational lecture rather than a neighborly chat. (quote: 'Paying a small fee today stops a massive bill tomorrow.')
+Final Post:
+----------------------------------------
+Small cooling problems always start quietly.
+
+Shop owners often skip routine seasonal checkups to save a little time and money during busy weeks. This common habit leads to much bigger problems down the road.
+
+A neglected system works much harder than it should during peak weather. That extra strain wears out vital parts very fast.
+
+Picture a manager who skips a spring checkup only to pay for an expensive weekend compressor replacement in July. Summer heat turns small mechanical faults into total system failures.
+
+That emergency repair bill is always much higher than a basic service visit. Dealing with issues early protects your hard earned cash.
+
+Routine maintenance catches those small issues before they spiral out of control. Your local technician spots worn parts right away.
+
+Preventive care keeps your equipment running smoothly all year long. Taking action today stops expensive headaches tomorrow.
+----------------------------------------
+
+CASE 3: Typed topic, user with empty profile fields
+Topic Hint: 'Following up with old quotes' | Status: succeeded | Time: 33.03s
+Word Count: 142 | Longest Para (sentences): 2 | Reading Level: 4.54 | Jargon Count: 0 ([])
+Hook Score: 100.0 | AI Score: 12 | Rounds Used: 1 | LLM Calls: 13
+Checks Failed on the Way:
+  - Unsupported claim (not in saved details or topic): 'Picturing a shop owner who sends a quick note to old quotes helps close three jobs.'
+  - AI detector (rhythm): Monotone sentence lengths (word count std dev 1.9 <= 3.5) (quote: 'Most lost sales are waiting for a second hello.
+
+Business owners often assume that an ignored quote means a permanent no. They put that old file away and never look at it again.
+
+In reality, buyers simply get busy and forget to reply. Life gets loud and small projects slip right past them.
+
+Reaching out to past price quotes brings in easy extra sales. You do not need new ads to find these warm people.
+
+Picturing a shop owner who sends a quick note to old quotes helps close three jobs. Those extra tasks keep the team busy through a slow week.
+
+That money was sitting in your files all along. It just needed a friendly tap to wake it back up.
+
+Open your sent folder and check your unresponded quotes today. Send a polite message and see who replies.')
+  - AI detector (structure): Uses a slightly formulaic punchy single-line opener common in AI writing templates. (quote: 'Most lost sales are waiting for a second hello.')
+  - AI detector (specificity): Uses a hypothetical scenario rather than concrete historical facts or specific data. (quote: 'Picturing a shop owner who sends a quick note to old quotes helps close three jobs.')
+Final Post:
+----------------------------------------
+Most lost sales are waiting for a very simple second hello.
+
+Shop owners often assume that an ignored price estimate means a permanent no. They put that old paper file away and never look at it again.
+
+In reality, busy buyers simply forget to reply. Life gets loud and small projects slip right past them.
+
+Reaching out to past price quotes brings in easy extra sales. You do not need new ads to find these warm people.
+
+Picture a shop owner who sends a quick note to old quotes and closes three jobs. Those extra tasks keep the team busy through a slow week.
+
+That money was sitting in your records all along. It just needed a friendly tap to wake it back up.
+
+Open your sent folder and check your unresponded quotes today. Send a polite message and see who replies.
+----------------------------------------
+
+CASE 4: Empty topic, full details
+Topic Hint: None | Status: failed_error | Time: 83.86s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema HookPickOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h12m9.330575478s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83529s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema HookPickOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h12m9.330575478s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83529s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 5: Empty topic, empty details
+Topic Hint: None | Status: failed_error | Time: 57.05s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h10m34.197068155s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83434s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h10m34.197068155s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83434s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 6: Empty topic and search finds 0 articles
+Topic Hint: None | Status: failed_error | Time: 56.29s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h8m59.995890763s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83339s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h8m59.995890763s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83339s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 7: Vague topic 'AI'
+Topic Hint: 'AI' | Status: failed_error | Time: 51.91s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h7m29.990023853s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83249s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h7m29.990023853s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83249s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 8: Typed topic 'Nvidia stock'
+Topic Hint: 'Nvidia stock' | Status: failed_error | Time: 54.93s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h5m57.081207281s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83157s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h5m57.081207281s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83157s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 9: Typed topic about a service this user does not offer
+Topic Hint: 'Commercial roof waterproofing' | Status: failed_error | Time: 52.25s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h4m26.80490799s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83066s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h4m26.80490799s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83066s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+CASE 10: Account with docs_token_limit 0 (playbooks stripped)
+Topic Hint: None | Status: failed_error | Time: 52.44s
+Error: RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h2m56.3536524s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '82976s'}]}}
+Word Count: 0 | Longest Para (sentences): 0 | Reading Level: 0.0 | Jargon Count: 0 ([])
+Hook Score: None | AI Score: None | Rounds Used: 0 | LLM Calls: 0
+Checks Failed on the Way:
+  - LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h2m56.3536524s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '82976s'}]}}
+Final Post:
+----------------------------------------
+[NO POST PRODUCED]
+----------------------------------------
+
+================================================================================
+3 WORST POSTS AND WHY
+================================================================================
+1. Case 4 (Empty topic, full details) [badness=1001.0]: failed with status=failed_error (RuntimeError: LLM call to gemini-3.5-flash-lite for schema HookPickOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h12m9.330575478s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83529s'}]}}); word count 0 outside 120-200; 1 gate failures along the way
+2. Case 5 (Empty topic, empty details) [badness=1001.0]: failed with status=failed_error (RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h10m34.197068155s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83434s'}]}}); word count 0 outside 120-200; 1 gate failures along the way
+3. Case 6 (Empty topic and search finds 0 articles) [badness=1001.0]: failed with status=failed_error (RuntimeError: LLM call to gemini-3.5-flash-lite for schema BriefOutput failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\nPlease retry in 23h8m59.995890763s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '500'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '83339s'}]}}); word count 0 outside 120-200; 1 gate failures along the way

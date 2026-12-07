@@ -38,6 +38,8 @@ class Profile(Base):
     brand_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     brand_primary_hex: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     brand_accent_hex: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    brand_logo_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    brand_logo_thumb_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Delivery and schedule settings
     timezone: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

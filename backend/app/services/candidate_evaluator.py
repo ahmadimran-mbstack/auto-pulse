@@ -119,6 +119,110 @@ JUDGE_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
+class ClaimCheckOutput(BaseModel):
+    """Structured output for the small LLM business-claim grounding check."""
+
+    unsupported_sentences: List[str] = Field(
+        default_factory=list,
+        description="Exact sentences from the draft that state something about the user's business, clients, results, or actions NOT supported by the saved details.",
+    )
+
+
+CLAIM_CHECK_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You are a strict fact-checker. Given a draft post and the user's saved business details, "
+            "return every sentence from the draft that states a specific claim about the user's business, "
+            "clients, products, metrics, or 'we see / we built / we helped' claims that is NOT in the saved details or typed topic. "
+            "General observations or advice that do not claim something about the user's business are fine. "
+            "If all business claims are supported (or there are none), return an empty list.",
+        ),
+        (
+            "human",
+            "Typed topic: {topic_hint}\n\n"
+            "Saved user details & business facts:\n{saved_details}\n\n"
+            "Draft post:\n{post_text}\n",
+        ),
+    ]
+)
+
+
+class OnTopicCheckOutput(BaseModel):
+    """Structured output for the small LLM on-topic check."""
+
+    on_topic: bool = Field(description="True if the draft is genuinely about the typed topic, False otherwise.")
+    reason: str = Field(description="Short 1-sentence reason for pass or fail.")
+
+
+ON_TOPIC_CHECK_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You check whether a LinkedIn draft stays on the topic the user typed. "
+            "If the post hijacks an unrelated news story or drifts to a different subject, return on_topic=False with the reason.",
+        ),
+        (
+            "human",
+            "User's typed topic: {topic_hint}\n\n"
+            "Draft post:\n{post_text}\n",
+        ),
+    ]
+)
+
+
+def run_claim_check_llm(
+    post_text: str,
+    saved_details: str,
+    topic_hint: Optional[str] = None,
+    model: Optional[BaseChatModel] = None,
+) -> List[str]:
+    """Small LLM step: return every sentence making an unsupported claim about the user's business."""
+    if model is None or not (post_text or "").strip():
+        return []
+    try:
+        structured = model.with_structured_output(ClaimCheckOutput)
+        res = run_call_with_timeout(
+            lambda: (CLAIM_CHECK_PROMPT | structured).invoke(
+                {
+                    "topic_hint": (topic_hint or "").strip() or "None",
+                    "saved_details": (saved_details or "").strip() or "None provided.",
+                    "post_text": post_text,
+                }
+            ),
+            timeout_seconds=PER_MODEL_CALL_TIMEOUT_SECONDS,
+            call_name="claim_check",
+        )
+        return [s.strip() for s in (getattr(res, "unsupported_sentences", None) or []) if s and s.strip()]
+    except Exception as exc:
+        logger.debug(f"Claim check LLM call failed (non-blocking): {exc}")
+        return []
+
+
+def run_on_topic_check_llm(
+    post_text: str,
+    topic_hint: Optional[str],
+    model: Optional[BaseChatModel] = None,
+) -> Tuple[bool, str]:
+    """Small LLM step: check if draft is on the typed topic."""
+    hint = (topic_hint or "").strip()
+    if not hint or model is None or not (post_text or "").strip():
+        return True, "ok"
+    try:
+        structured = model.with_structured_output(OnTopicCheckOutput)
+        res = run_call_with_timeout(
+            lambda: (ON_TOPIC_CHECK_PROMPT | structured).invoke(
+                {"topic_hint": hint, "post_text": post_text}
+            ),
+            timeout_seconds=PER_MODEL_CALL_TIMEOUT_SECONDS,
+            call_name="on_topic_check",
+        )
+        return bool(getattr(res, "on_topic", True)), str(getattr(res, "reason", "") or "")
+    except Exception as exc:
+        logger.debug(f"On-topic check LLM call failed (non-blocking): {exc}")
+        return True, "ok"
+
+
 def _normalize_text(text: str) -> str:
     """Lowercase and collapse whitespace for clean text comparison."""
     return re.sub(r"\s+", " ", (text or "").strip().lower())
@@ -578,27 +682,21 @@ def check_business_specificity(
     return "specificity_missing: Post is generic and does not mention any concrete product, company, or detail from your business facts."
 
 
-def evaluate_candidate(
-    post: Any,
-    context: Dict[str, Any],
-    judge_model: Optional[BaseChatModel] = None,
-) -> CandidateEvaluation:
-    """Evaluate a candidate post with code hard checks plus one structured judge call.
-    Returns passed_hard_checks, issue_codes, and a 0-100 combined score.
+def run_code_checks(post: Any, context: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """Run all zero-LLM deterministic code checks first.
+    Returns (issue_codes, hard_failures).
     """
+    from app.agents.scanner import check_plain_code_gates
+
     post_text = post.get("post_text", "") if isinstance(post, dict) else str(post or "")
     profile = context.get("profile") or {}
     key_facts = context.get("key_facts") or []
     sources = context.get("sources") or context.get("candidates") or []
     topic_title = context.get("topic_title") or ""
-    topic_label = context.get("topic_label") or ""
-    hook_style = context.get("hook_style") or ""
     history = context.get("history") or []
     recent_captions = context.get("recent_captions") or [
         p.get("caption_preview", "") for p in history if p.get("caption_preview")
     ]
-    slop_score = int(context.get("ai_slop_score", 0) or 0)
-
     policy = context.get("policy")
     extra_allowed_numbers = context.get("extra_allowed_numbers")
     sample_texts = context.get("sample_texts")
@@ -668,6 +766,65 @@ def evaluate_candidate(
         issue_codes.append("specificity_missing")
         hard_failures.append(spec_err)
 
+    # 9. Plain-language, banned phrases, em dashes, question cap, paragraph length, reading level, jargon
+    policy_dict = policy if isinstance(policy, dict) else {}
+    plain_failures = check_plain_code_gates(
+        post_text,
+        whitelist_words=context.get("whitelist_words"),
+        extra_banned_phrases=policy_dict.get("banned_phrases_extra") if policy_dict else None,
+        allow_emojis=bool(policy_dict and policy_dict.get("emoji_policy", "none") != "none"),
+    )
+    if plain_failures:
+        issue_codes.append("plain_language_violation")
+        hard_failures.extend(plain_failures)
+
+    return list(dict.fromkeys(issue_codes)), hard_failures
+
+
+def evaluate_candidate(
+    post: Any,
+    context: Dict[str, Any],
+    judge_model: Optional[BaseChatModel] = None,
+) -> CandidateEvaluation:
+    """Evaluate a candidate post with code hard checks first, then (if passed) claim/on-topic/judge LLM calls.
+    Returns passed_hard_checks, issue_codes, and a 0-100 combined score.
+    """
+    post_text = post.get("post_text", "") if isinstance(post, dict) else str(post or "")
+    hook_style = context.get("hook_style") or ""
+    topic_label = context.get("topic_label") or ""
+    topic_hint = (context.get("topic_hint") or "").strip()
+    history = context.get("history") or []
+    slop_score = int(context.get("ai_slop_score", 0) or 0)
+
+    issue_codes, hard_failures = run_code_checks(post, context)
+
+    # Run small LLM claim check and on-topic check ONLY if code checks passed and judge_model is provided
+    run_extra_llm = bool(context.get("run_extra_llm_checks", True))
+    if judge_model is not None and run_extra_llm and not hard_failures:
+        if topic_hint:
+            on_topic, ot_reason = run_on_topic_check_llm(post_text, topic_hint, model=judge_model)
+            if not on_topic:
+                issue_codes.append("off_topic")
+                hard_failures.append(f"off_topic:{ot_reason or 'Post drifted off typed topic'}")
+
+        saved_details = "\n".join(
+            part for part in [
+                context.get("business_facts_text") or "",
+                context.get("custom_instructions") or "",
+                f"Brand: {(context.get('profile') or {}).get('brand_name', '')}",
+                f"Role: {(context.get('profile') or {}).get('role_title', '')}",
+                f"Niche: {(context.get('profile') or {}).get('niche_description', '')}",
+            ]
+            if part and part.strip()
+        )
+        unsupported_sents = run_claim_check_llm(
+            post_text, saved_details=saved_details, topic_hint=topic_hint, model=judge_model
+        )
+        if unsupported_sents:
+            issue_codes.append("unsupported_claim")
+            for s in unsupported_sents[:3]:
+                hard_failures.append(f"unsupported_claim:{s}")
+
     passed_hard_checks = len(hard_failures) == 0
 
     # Soft issue codes for revision feedback (non-blocking if hard checks pass)
@@ -680,8 +837,16 @@ def evaluate_candidate(
         if hc not in issue_codes:
             issue_codes.append(hc)
 
-    # Run ONE judge model call for hook_strength, relevance, fact_grounding, and critique
-    judge_out = _run_single_judge_call(post_text, context, judge_model)
+    # Run ONE judge model call only when code checks passed (or when explicitly requested)
+    if judge_model is not None and not hard_failures:
+        judge_out = _run_single_judge_call(post_text, context, judge_model)
+    else:
+        judge_out = JudgeOutput(
+            hook_strength=10 if not hard_failures else 5,
+            relevance=10 if not hard_failures else 5,
+            fact_grounding=10 if not hard_failures else 5,
+            critique="; ".join(hard_failures[:2]) if hard_failures else "Keep writing plain and grounded.",
+        )
 
     # AI-slop points: 0 slop gives full WEIGHT_AI_SLOP (30) points
     slop_points = round(WEIGHT_AI_SLOP * max(0, 100 - min(100, slop_score)) / 100)
@@ -714,6 +879,86 @@ def evaluate_candidate(
         critique=judge_out.critique,
         ai_slop_score=slop_score,
     )
+
+
+def enforce_final_post_gate(
+    draft: Dict[str, Any],
+    context: Dict[str, Any],
+    judge_model: Optional[BaseChatModel] = None,
+    rewrite_fn: Optional[Any] = None,
+    max_rounds: int = 4,
+    llm_calls_used: int = 0,
+    max_llm_calls: int = 30,
+) -> Dict[str, Any]:
+    """Single mandatory gate before any post is returned to the user.
+    Runs Phase 2 code checks, claim check, and on-topic check (when topic_hint is set).
+    If a draft fails and rewrite_fn is provided, sends it back to the drafter with exact reasons.
+    """
+    current_draft = dict(draft or {})
+    best_draft = dict(current_draft)
+    best_failures: List[str] = []
+    topic_hint = (context.get("topic_hint") or "").strip()
+    saved_details = "\n".join(
+        part
+        for part in [
+            context.get("business_facts_text") or "",
+            context.get("custom_instructions") or "",
+            f"Brand: {(context.get('profile') or {}).get('brand_name', '')}",
+            f"Role: {(context.get('profile') or {}).get('role_title', '')}",
+            f"Niche: {(context.get('profile') or {}).get('niche_description', '')}",
+        ]
+        if part and part.strip()
+    )
+
+    def _run_gate_checks(d: Dict[str, Any]) -> List[str]:
+        nonlocal llm_calls_used
+        _, failures = run_code_checks(d, context)
+        text = d.get("post_text", "") if isinstance(d, dict) else str(d or "")
+        if judge_model is not None and llm_calls_used < max_llm_calls:
+            if topic_hint:
+                llm_calls_used += 1
+                on_topic, ot_reason = run_on_topic_check_llm(text, topic_hint, model=judge_model)
+                if not on_topic:
+                    failures.append(f"off_topic:{ot_reason or 'Post drifted off typed topic'}")
+            if llm_calls_used < max_llm_calls:
+                llm_calls_used += 1
+                unsupported = run_claim_check_llm(
+                    text, saved_details=saved_details, topic_hint=topic_hint, model=judge_model
+                )
+                for s in unsupported[:3]:
+                    failures.append(f"unsupported_claim:{s}")
+        return list(dict.fromkeys(failures))
+
+    failures = _run_gate_checks(current_draft)
+    best_failures = list(failures)
+    rounds_run = 0
+
+    while failures and rewrite_fn is not None and rounds_run < max_rounds and llm_calls_used < max_llm_calls:
+        rounds_run += 1
+        llm_calls_used += 1
+        try:
+            rewritten = rewrite_fn(current_draft, failures)
+            if not rewritten or not (rewritten.get("post_text") or "").strip():
+                break
+            current_draft = dict(rewritten)
+            failures = _run_gate_checks(current_draft)
+            if len(failures) <= len(best_failures):
+                best_draft = dict(current_draft)
+                best_failures = list(failures)
+            if not failures:
+                break
+        except Exception as exc:
+            logger.warning(f"Final gate rewrite round {rounds_run} failed: {exc}")
+            break
+
+    return {
+        "draft": best_draft,
+        "passed": len(best_failures) == 0,
+        "failures": best_failures,
+        "rounds_run": rounds_run,
+        "llm_calls_used": llm_calls_used,
+        "gate_checked": True,
+    }
 
 
 class RepairOutput(BaseModel):

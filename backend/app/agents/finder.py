@@ -239,6 +239,7 @@ def validate_finder_output(
     finder_output: FinderOutput,
     candidates: List[Dict[str, Any]],
     history: List[Dict[str, Any]],
+    topic_hint: Optional[str] = None,
 ) -> Tuple[bool, List[str]]:
     """Enforces hard rules on Post Finder output:
     1. Topic must have at least 2 usable key facts extracted from sources.
@@ -246,8 +247,29 @@ def validate_finder_output(
     3. post_format must differ from the user's last 2 posts.
     4. Chosen sources and key_facts URLs must be verified against candidate search results.
     5. Topic must not repeat any post from the last 14 days / last 30 posts.
+    6. If topic_hint is provided, topic_title/topic_label/angle must match it.
     """
     violations: List[str] = []
+
+    if topic_hint and topic_hint.strip():
+        hint_clean = topic_hint.strip().lower()
+        hint_tokens = [w for w in re.findall(r"\b[a-z0-9]{2,}\b", hint_clean) if w not in {"the", "and", "for", "with", "about", "how", "why"}]
+        combined_topic_text = " ".join(
+            [
+                finder_output.topic_title or "",
+                finder_output.topic_label or "",
+                finder_output.angle or "",
+            ]
+        ).lower()
+        if hint_tokens:
+            if not any(tok in combined_topic_text for tok in hint_tokens):
+                violations.append(
+                    f"Topic drift: output ('{finder_output.topic_label}') does not match requested topic '{topic_hint.strip()}'."
+                )
+        elif hint_clean not in combined_topic_text:
+            violations.append(
+                f"Topic drift: output ('{finder_output.topic_label}') does not match requested topic '{topic_hint.strip()}'."
+            )
 
     # 0. Title & Label Quality Validation
     from app.services.checks import check_candidate_title, validate_topic_label
@@ -436,12 +458,12 @@ def run_finder_agent(
         "playbook_rules": playbook_rules or "None.",
         "business_facts": business_facts or "None.",
         "post_type": post_type,
-        "role_title": profile.get("role_title") or "Professional",
-        "industry": profile.get("industry") or "Technology",
-        "niche_description": profile.get("niche_description") or "",
-        "audience": profile.get("audience") or "Peers",
-        "goals": profile.get("goals") or "Build domain authority and share practical insights",
-        "tone": profile.get("tone") or "direct",
+        "role_title": profile.get("role_title") or "not provided",
+        "industry": profile.get("industry") or "not provided",
+        "niche_description": profile.get("niche_description") or "not provided",
+        "audience": profile.get("audience") or "not provided",
+        "goals": profile.get("goals") or "not provided",
+        "tone": profile.get("tone") or "plain, direct",
         "topics_include": ", ".join(topics_include_list),
         "topics_avoid": ", ".join(profile.get("topics_avoid") or []),
         "location": profile.get("location") or "Global",
@@ -486,7 +508,9 @@ def run_finder_agent(
             if not parsed_output.topic_label:
                 parsed_output.topic_label = clean_topic_label(parsed_output.topic_title or parsed_output.topic)
 
-            is_valid, violations = validate_finder_output(parsed_output, candidates, history)
+            is_valid, violations = validate_finder_output(
+                parsed_output, candidates, history, topic_hint=topic_hint
+            )
             if is_valid:
                 return parsed_output, warnings
 
