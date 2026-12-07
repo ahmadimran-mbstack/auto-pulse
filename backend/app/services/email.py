@@ -421,6 +421,8 @@ def render_approval_email(
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
     has_image: bool = True,
+    image_alt_text: Optional[str] = None,
+    can_regenerate: bool = True,
 ) -> Tuple[str, str, str]:
     subject = f"Approve your LinkedIn post for {weekday} {time_str}"
 
@@ -429,11 +431,18 @@ def render_approval_email(
     reject_action_url = f"{approve_url}?action=reject"
     regenerate_action_url = f"{approve_url}?action=regenerate"
     image_url = f"{settings.APP_BASE_URL.rstrip('/')}/public/approvals/{raw_token}/image.png"
+    escaped_image_alt = html.escape(image_alt_text or "Post graphic preview", quote=True)
     dummy_qa_score = 94
 
     review_notice_plain = (
         "\n\n⚠️ Needs Review: AI-slop score did not meet target threshold (< 15) or checks flagged warnings."
         if needs_review
+        else ""
+    )
+    regenerate_plain = f"Regenerate: {regenerate_action_url}\n" if can_regenerate else ""
+    regenerate_button_html = (
+        f"""<a href="{regenerate_action_url}" style="display: inline-block; background-color: #334155; color: #ffffff; text-decoration: none; padding: 12px 20px; font-size: 14px; font-weight: 600; border-radius: 8px; margin: 4px;">Regenerate</a>"""
+        if can_regenerate
         else ""
     )
     review_notice_html = (
@@ -463,7 +472,7 @@ def render_approval_email(
         f"Image QA Score: {dummy_qa_score} / 100 (Passed · Preview)\n\n"
         f"Approve: {approve_action_url}\n"
         f"Reject: {reject_action_url}\n"
-        f"Regenerate: {regenerate_action_url}\n\n"
+        f"{regenerate_plain}\n"
         f"---\n"
         f"You received this email because you enabled automated LinkedIn posting on AutoPulse."
     )
@@ -475,7 +484,7 @@ def render_approval_email(
     escaped_notice = html.escape(notice_line)
 
     image_block_html = (
-        f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n      <img src="{image_url}" alt="Post graphic preview" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n      <div style="margin-top: 10px; display: inline-block; background-color: #0f172a; border: 1px solid #334155; border-radius: 999px; padding: 6px 14px; font-size: 12px; color: #cbd5e1;">Image QA Score: <strong style="color: #4ade80;">{dummy_qa_score} / 100</strong> · Passed (Preview)</div>\n    </div>\n"""
+        f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n              <img src="{image_url}" alt="{escaped_image_alt}" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n      <div style="margin-top: 10px; display: inline-block; background-color: #0f172a; border: 1px solid #334155; border-radius: 999px; padding: 6px 14px; font-size: 12px; color: #cbd5e1;">Image QA Score: <strong style="color: #4ade80;">{dummy_qa_score} / 100</strong> · Passed (Preview)</div>\n    </div>\n"""
         if has_image
         else ""
     )
@@ -502,7 +511,7 @@ def render_approval_email(
     <div style="margin-top: 28px; margin-bottom: 28px; text-align: center;">
       <a href="{approve_action_url}" style="display: inline-block; background-color: #16a34a; color: #ffffff; text-decoration: none; padding: 12px 20px; font-size: 14px; font-weight: 600; border-radius: 8px; margin: 4px;">Approve</a>
       <a href="{reject_action_url}" style="display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 12px 20px; font-size: 14px; font-weight: 600; border-radius: 8px; margin: 4px;">Reject</a>
-      <a href="{regenerate_action_url}" style="display: inline-block; background-color: #334155; color: #ffffff; text-decoration: none; padding: 12px 20px; font-size: 14px; font-weight: 600; border-radius: 8px; margin: 4px;">Regenerate</a>
+      {regenerate_button_html}
     </div>
 
     <hr style="border: none; border-top: 1px solid #1f2937; margin: 24px 0;" />
@@ -528,6 +537,8 @@ def send_approval_email(
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
     has_image: bool = True,
+    image_alt_text: Optional[str] = None,
+    can_regenerate: bool = True,
 ) -> None:
     import uuid
     idem = idempotency_key or f"approval:{uuid.uuid4().hex}"
@@ -546,6 +557,8 @@ def send_approval_email(
             "first_comment": first_comment,
             "publish_notice": publish_notice,
             "has_image": has_image,
+            "image_alt_text": image_alt_text,
+            "can_regenerate": can_regenerate,
         },
         idempotency_key=idem,
     )

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(findstr:*)"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}

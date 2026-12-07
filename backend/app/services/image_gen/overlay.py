@@ -154,7 +154,7 @@ def run_free_image_checks(
 
 
 def run_illustration_checks(image_path: str, expected_size: int = 1024) -> Tuple[bool, Optional[str]]:
-    """Part 4 free checks for AI illustration: exists, size, not blank, >=70% dark/transparent, dark edges."""
+    """Part 4 free checks for AI illustration: exists, size, not blank, clear background, dark edges."""
     p = Path(image_path)
     if not p.exists() or p.stat().st_size < 1024:
         return False, "illustration_missing_or_empty"
@@ -176,32 +176,30 @@ def run_illustration_checks(image_path: str, expected_size: int = 1024) -> Tuple
     # Downsample to 128x128 for fast pixel/edge checks
     small = rgba.resize((128, 128), Image.Resampling.BILINEAR)
     px = small.load()
-    total = 128 * 128
-    dark_count = 0
-    transparent_count = 0
     edge_total = 0
     edge_dark = 0
     for y in range(128):
         for x in range(128):
             r, g, b, a = px[x, y]
             luma = 0.299 * r + 0.587 * g + 0.114 * b
-            is_trans = a < 25
-            if is_trans:
-                transparent_count += 1
-            is_dark = is_trans or (luma < 40)
-            if is_dark:
-                dark_count += 1
+            is_dark = a < 25 or luma < 40
             if x < 6 or x >= 122 or y < 6 or y >= 122:
                 edge_total += 1
                 if is_dark:
                     edge_dark += 1
 
-    dark_ratio = dark_count / total
-    trans_ratio = transparent_count / total
+    corner_background = 0
+    for x, y in ((2, 2), (125, 2), (2, 125), (125, 125)):
+        r, g, b, a = px[x, y]
+        if a < 25 or (0.299 * r + 0.587 * g + 0.114 * b) < 40:
+            corner_background += 1
+
     edge_dark_ratio = edge_dark / max(1, edge_total)
-    # Require >=70% dark pixels for opaque black-bg images; transparent cut-outs only need >=40% transparent + dark edges
-    if trans_ratio < 0.40 and dark_ratio < 0.70:
-        return False, f"illustration_not_mostly_dark ({dark_ratio:.2f})"
+    # The background must blend into the dark layout: at least 3 corners and 85% of
+    # edges must be transparent or dark. Area ratios are deliberately not used: a
+    # full-frame character legitimately covers most of the canvas.
+    if corner_background < 3:
+        return False, f"illustration_background_not_clear ({corner_background}/4 corners)"
     if edge_dark_ratio < 0.85:
         return False, f"illustration_edges_not_dark ({edge_dark_ratio:.2f})"
     return True, None

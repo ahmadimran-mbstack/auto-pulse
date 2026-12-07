@@ -9,14 +9,24 @@ from app.services.run_lock import release_manual_run_lock
 logger = logging.getLogger(__name__)
 
 
-def cleanup_interrupted_runs_on_startup(db: Session, current_boot_id: str) -> int:
-    """Atomically marks every run in 'running' or 'queued' that belongs to a different boot_id
-    as 'interrupted', and releases their in-flight locks.
-    Guarantees no dead runs survive process restarts or deployments.
+def cleanup_interrupted_runs_on_startup(
+    db: Session, current_boot_id: str, stale_seconds: Optional[int] = None
+) -> int:
+    """Atomically marks every orphaned run in 'running' or 'queued' as 'interrupted',
+    and releases their in-flight locks. Guarantees no dead runs survive process restarts.
+
+    BOOT_ID is generated per process, so sibling workers/reloads each see the others'
+    fresh runs as "foreign boot". To avoid killing a live run owned by another process,
+    only interrupt foreign-boot runs that have also been silent for at least
+    `stale_seconds` (defaults to STALL_SECONDS). Runs that are genuinely dead are still
+    caught here once stale, and the periodic reaper covers the rest.
     """
+    if stale_seconds is None:
+        stale_seconds = getattr(settings, "STALL_SECONDS", 180)
+
     total_cleaned = 0
     try:
-        # 1. Update generation_runs
+        # 1. Update generation_runs (foreign boot AND no recent progress)
         stmt_gen = text(
             "UPDATE generation_runs "
             "SET status = 'interrupted', "
@@ -24,11 +34,14 @@ def cleanup_interrupted_runs_on_startup(db: Session, current_boot_id: str) -> in
             "    finished_at = now() "
             "WHERE status IN ('running', 'queued') "
             "  AND (boot_id IS NULL OR boot_id != :boot_id) "
+            "  AND COALESCE(last_progress_at, started_at) < now() - (:stale_sec || ' seconds')::interval "
             "RETURNING id, user_id"
         )
-        res_gen = db.execute(stmt_gen, {"boot_id": current_boot_id}).fetchall()
+        res_gen = db.execute(
+            stmt_gen, {"boot_id": current_boot_id, "stale_sec": stale_seconds}
+        ).fetchall()
 
-        # 2. Update playground_runs
+        # 2. Update playground_runs (foreign boot AND no recent progress)
         stmt_p = text(
             "UPDATE playground_runs "
             "SET status = 'interrupted', "
@@ -37,9 +50,12 @@ def cleanup_interrupted_runs_on_startup(db: Session, current_boot_id: str) -> in
             "    finished_at = now() "
             "WHERE status IN ('running', 'queued') "
             "  AND (boot_id IS NULL OR boot_id != :boot_id) "
+            "  AND COALESCE(last_progress_at, started_at, created_at) < now() - (:stale_sec || ' seconds')::interval "
             "RETURNING id, user_id"
         )
-        res_p = db.execute(stmt_p, {"boot_id": current_boot_id}).fetchall()
+        res_p = db.execute(
+            stmt_p, {"boot_id": current_boot_id, "stale_sec": stale_seconds}
+        ).fetchall()
         db.commit()
 
         # 3. Safety sweep: mark any run still running/started/queued older than 30 minutes as failed_error

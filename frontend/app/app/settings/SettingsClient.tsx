@@ -123,6 +123,12 @@ export function SettingsClient() {
   const { data: profile, isLoading } = useProfileQuery(user.id);
   const patchProfileMutation = usePatchProfileMutation(user.id);
 
+  React.useEffect(() => {
+    if (!user?.id || user.id === "anonymous" || !user?.email) {
+      router.replace("/auth/sign-in");
+    }
+  }, [user?.id, user?.email, router]);
+
   const tabParam = searchParams.get("tab") as SettingsTab | null;
   const activeTab: SettingsTab =
     tabParam && ["profile", "content", "brand", "schedule", "account"].includes(tabParam)
@@ -177,6 +183,26 @@ export function SettingsClient() {
         title="Settings"
         description="Manage your profile, content preferences, brand styling, schedule, and account."
       />
+
+      <div className="flex flex-wrap gap-2 border-b border-border">
+        {TABS.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => handleTabChange(id)}
+            className={cn(
+              "inline-flex items-center gap-2 border-b-2 px-3 py-2 text-sm font-medium transition-colors -mb-px",
+              activeTab === id
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            )}
+            aria-current={activeTab === id ? "page" : undefined}
+          >
+            <Icon className="size-4" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
 
       {/* Tab Content Panel with smooth ease-in and ease-out transitions */}
       <div key={activeTab} className="animate-tab-transition w-full min-w-0">

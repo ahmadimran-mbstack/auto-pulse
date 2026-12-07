@@ -20,9 +20,18 @@ from app.services.image_gen.brand_kit import (
     extract_clean_domain,
     get_brand_kit,
     validate_and_process_logo,
+    validate_and_process_profile_photo,
 )
 from app.services.image_gen.composer import compose_post_image
-from app.services.image_gen.content_extractor import extract_image_content
+from app.services.image_gen.config import get_openai_api_key, is_image_live
+from app.services.image_gen.content_extractor import (
+    CharacterNeedOutput,
+    CharacterSceneOutput,
+    classify_character_need,
+    describe_character_scene,
+    extract_image_content,
+)
+from app.services.image_gen.prompt_builder import build_character_illustration_prompt
 from app.services.pipeline import execute_pipeline
 
 
@@ -31,6 +40,16 @@ def _make_png_bytes(size=(800, 400)) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def test_image_config_reads_backend_settings_without_exposing_secrets(monkeypatch):
+    monkeypatch.delenv("IMAGE_LIVE", raising=False)
+    monkeypatch.setattr("app.core.config.settings.IMAGE_LIVE", True)
+    assert is_image_live() is True
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("app.core.config.settings.OPENAI_API_KEY", "test-key")
+    assert get_openai_api_key() == "test-key"
 
 
 def test_brand_kit_colors_and_warnings():
@@ -70,8 +89,30 @@ def test_logo_upload_validation_rules():
         validate_and_process_logo(too_big, "huge.png")
 
 
+def test_profile_photo_upload_is_cropped_square():
+    raw_png = _make_png_bytes((900, 600))
+    orig, mime, ext, thumb, short_side = validate_and_process_profile_photo(raw_png, "me.png")
+    assert mime == "image/png" and ext == "png"
+    assert len(orig) == len(raw_png)
+    assert short_side == 600
+    with Image.open(io.BytesIO(thumb)) as im:
+        assert im.size == (512, 512)
+
+    with pytest.raises(BrandValidationError):
+        validate_and_process_profile_photo(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>', "me.svg")
+
+    with pytest.raises(BrandValidationError):
+        validate_and_process_profile_photo(
+            b"MZ\x90\x00\x03\x00\x00\x00fake_exe_bytes", "me.png"
+        )
+
+    too_big = b"\x89PNG\r\n\x1a\n" + (b"\x00" * (2 * 1024 * 1024 + 10))
+    with pytest.raises(BrandValidationError):
+        validate_and_process_profile_photo(too_big, "huge.png")
+
+
 def test_post_with_no_business_info_gets_clean_image(tmp_path, monkeypatch):
-    monkeypatch.delenv("IMAGE_LIVE", raising=False)
+    monkeypatch.setenv("IMAGE_LIVE", "false")
     monkeypatch.setattr("app.services.image_gen.generator.GENERATED_IMAGES_DIR", tmp_path)
     with patch("app.services.image_gen.generator.log_image_event"):
         res = generate_post_image(
@@ -130,6 +171,116 @@ def test_openai_error_returns_fallback_layout_and_logs(tmp_path, monkeypatch):
     assert len(logged) >= 1
 
 
+def test_character_prompt_is_flat_vector_and_excludes_text_and_identities():
+    prompt = build_character_illustration_prompt(
+        "a friendly professional explaining a workflow", "#2F80FF"
+    )
+    assert "flat-vector" in prompt
+    assert "no text, logos, watermarks" in prompt
+    assert "real-person likeness" in prompt
+    assert "existing or famous fictional characters" in prompt
+    assert "photorealism" in prompt
+
+
+def test_character_classifier_parses_strict_json_schema():
+    response = CharacterNeedOutput(
+        needs_character=True,
+        confidence=0.91,
+        reason="A human scenario drives the story",
+    )
+    with patch("app.services.image_gen.content_extractor.call_llm_prompt", return_value=response) as call:
+        result = classify_character_need(
+            user_prompt="",
+            post_text="A founder story about changing how teams work.",
+            category="thought_leadership",
+        )
+    assert result == {
+        "needs_character": True,
+        "confidence": 0.91,
+        "reason": "A human scenario drives the story",
+    }
+    assert call.call_args.kwargs["schema"] is CharacterNeedOutput
+
+
+def test_character_scene_writer_returns_validated_description():
+    response = CharacterSceneOutput(
+        scene_description="A small robot sorts colored cards into trays on a tidy desk while a timer counts down."
+    )
+    with patch(
+        "app.services.image_gen.content_extractor.call_llm_prompt", return_value=response
+    ) as call:
+        desc = describe_character_scene(
+            post_text="Automate your busywork so your team can focus on real work.",
+            headline="Automate The Busywork",
+            category="technical_explainer",
+        )
+    assert desc == response.scene_description
+    assert call.call_args.kwargs["schema"] is CharacterSceneOutput
+    assert call.call_args.kwargs["node"] == "character_scene_writer"
+
+
+def test_character_scene_writer_falls_back_on_named_identity():
+    response = CharacterSceneOutput(
+        scene_description="A portrait of Elon Musk holding a rocket in a clean studio."
+    )
+    with patch(
+        "app.services.image_gen.content_extractor.call_llm_prompt", return_value=response
+    ):
+        desc = describe_character_scene(
+            post_text="A post about launching products fast.",
+            headline="Launch Faster",
+        )
+    assert "Elon Musk" not in desc
+    assert desc  # deterministic fallback rather than the blocked scene
+
+
+def test_character_scene_writer_falls_back_when_llm_errors():
+    with patch(
+        "app.services.image_gen.content_extractor.call_llm_prompt",
+        side_effect=RuntimeError("boom"),
+    ):
+        desc = describe_character_scene(
+            post_text="A post about cutting manual updates.",
+            headline="Cut Manual Updates",
+        )
+    assert desc
+    assert "Cut Manual Updates" in desc
+
+
+def test_character_moderation_refusal_falls_back_to_branded_layout(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMAGE_LIVE", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr("app.services.image_gen.generator.GENERATED_IMAGES_DIR", tmp_path)
+    monkeypatch.setattr("app.services.image_gen.prompt_builder.PROMPT_CACHE_DIR", tmp_path / "cache")
+
+    class RefusedImages:
+        def generate(self, **kwargs):
+            raise RuntimeError("Request refused by the content moderation safety system")
+
+    logged = []
+    with patch("app.services.image_gen.generator.get_total_live_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_user_month_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_post_live_generation_count", return_value=0), \
+         patch("app.services.image_gen.generator.get_cached_prompt_image", return_value=None), \
+         patch("app.services.image_gen.generator.log_image_event", side_effect=lambda r, db=None: logged.append(r)):
+        result = generate_post_image(
+            post_text="A concise post about teams working better.",
+            user_id="character-user",
+            post_id="character-post",
+            brand_details={"brand_name": "Northstar", "primary": "#2F80FF", "secondary": "#60A5FA"},
+            template="character",
+            headline="Fast Replies",
+            character_description="a friendly professional explaining a workflow",
+            openai_client=SimpleNamespace(images=RefusedImages()),
+        )
+
+    assert result["status"] == "fallback_layout"
+    assert result["failure_reason"] == "moderation_refusal"
+    assert result["used_fallback_layout"] is True
+    assert Path(result["image_path"]).is_file()
+    assert any(event["failure_reason"] == "moderation_refusal" for event in logged)
+
+
 def test_budget_cap_blocks_openai_call_and_uses_fallback_layout(tmp_path, monkeypatch):
     monkeypatch.setenv("IMAGE_LIVE", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
@@ -168,7 +319,7 @@ def test_content_call_bad_json_twice_uses_headline_only_layout():
     assert out["headline"] == "Why fast replies win more service leads."
 
 
-def test_failed_image_does_not_fail_post_run():
+def test_failed_image_does_not_fail_post_run(monkeypatch):
     fake_flow = {
         "status": "succeeded",
         "draft": {"post_text": "A clean post that passed the quality gate.", "hashtags": []},
@@ -182,6 +333,7 @@ def test_failed_image_does_not_fail_post_run():
         "counters": {"search_calls": 0, "llm_calls": 8, "tokens_in": 0, "tokens_out": 0},
     }
     with patch("app.services.writing_flow.run_writing_flow", return_value=fake_flow), \
+         patch("app.services.pipeline.settings.AUTO_IMAGE_ENABLED", True), \
          patch("app.services.image_gen.generate_post_image", side_effect=RuntimeError("boom")), \
          patch("app.services.image_gen.brand_kit.get_brand_kit", return_value={"brand_warning": None}):
         res = execute_pipeline(

@@ -10,7 +10,9 @@ from app.core.crypto import decrypt_text
 from app.models.post import Post
 from app.models.publication import PostPublication
 from app.models.social_connection import SocialConnection
-from app.services.image import post_has_image, render_post_image
+from app.services.image import get_post_image_content_type, post_has_image, render_post_image
+
+MAX_LINKEDIN_IMAGE_BYTES = 20 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +121,8 @@ def publish_post_to_linkedin(
     try:
         image_urn = None
         if png_bytes is not None:
+            if len(png_bytes) > MAX_LINKEDIN_IMAGE_BYTES:
+                return False, None, "step_failed", "Rendered post image exceeds LinkedIn 20 MB limit"
             # Step 4: initializeUpload
             init_url = "https://api.linkedin.com/rest/images?action=initializeUpload"
             init_body = {
@@ -150,7 +154,7 @@ def publish_post_to_linkedin(
             # Step 5: PUT image bytes to uploadUrl
             put_headers = {
                 "Authorization": f"Bearer {access_token}",
-                "Content-Type": "image/png",
+                "Content-Type": get_post_image_content_type(getattr(post, "image_spec", None)),
             }
             try:
                 put_res = http.put(upload_url, content=png_bytes, headers=put_headers)
@@ -188,7 +192,9 @@ def publish_post_to_linkedin(
         }
 
         if image_urn:
-            alt_text = (post.image_spec or {}).get("headline", post.topic_title)
+            spec = post.image_spec or {}
+            raw_alt = spec.get("alt_text") or spec.get("headline") or post.topic_title or "LinkedIn post image"
+            alt_text = str(raw_alt).strip()[:300]
             post_body["content"] = {
                 "media": {
                     "id": image_urn,

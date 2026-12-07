@@ -23,6 +23,7 @@ class PostListItem(BaseModel):
     hook_type: Optional[str] = None
     hook_style: Optional[str] = None
     post_format: Optional[str] = None
+    media_format: Optional[str] = "text_only"
     ai_score: Optional[int] = None
     needs_review: Optional[bool] = None
     topic: Optional[str] = None
@@ -44,6 +45,13 @@ class PostPublicationInfo(BaseModel):
     published_at: Optional[str] = None
 
 
+class ProfileCardExportInfo(BaseModel):
+    preset: str = "linkedin_4x5"
+    source_short_side_px: Optional[int] = None
+    low_resolution: bool = False
+    min_short_side_px: int = 800
+
+
 class PostDetail(BaseModel):
     id: uuid.UUID
     status: str
@@ -61,12 +69,21 @@ class PostDetail(BaseModel):
     hook_type: Optional[str] = None
     hook_style: Optional[str] = None
     post_format: Optional[str] = None
+    media_format: Optional[str] = "text_only"
     ai_score: Optional[int] = None
     needs_review: Optional[bool] = None
     topic: Optional[str] = None
     topic_label: Optional[str] = None
     key_facts: Optional[List[Dict[str, Any]]] = None
     has_image: bool = True
+    image_kind: Optional[str] = None
+    profile_card: Optional[ProfileCardExportInfo] = None
+
+
+class ProfileCardExportRequest(BaseModel):
+    preset: str = "linkedin_4x5"
+    permission_confirmed: bool = False
+    model_config = {"extra": "forbid"}
 
 
 class PlaygroundRunCreateRequest(BaseModel):
@@ -176,6 +193,12 @@ class ScheduleResponse(BaseModel):
     minutes_before_publish: Optional[int] = None
 
 
+class ParagraphItem(BaseModel):
+    index: int
+    text: str
+    removed: bool = False
+
+
 class PublicApprovalDetail(BaseModel):
     state: str
     caption: str
@@ -187,10 +210,21 @@ class PublicApprovalDetail(BaseModel):
     publish_at: Optional[str] = None
     expires_at: str
     has_image: bool = True
+    media_format: Optional[str] = "text_only"
+    image_alt_text: Optional[str] = None
+    paragraphs: List[ParagraphItem] = Field(default_factory=list)
+
+
+class PublicParagraphUpdateRequest(BaseModel):
+    remove_index: Optional[int] = None
+    restore_index: Optional[int] = None
+    removed_indices: Optional[List[int]] = None
+    model_config = {"extra": "forbid"}
 
 
 class DecisionRequest(BaseModel):
     decision: str
+    removed_paragraph_indices: Optional[List[int]] = None
     model_config = {"extra": "forbid"}
 
     @field_validator("decision")

@@ -37,6 +37,12 @@ TAVILY_USD_PER_CREDIT: float = 0.008
 TAVILY_CREDITS_PER_SEARCH: int = 1
 SEARCH_CALL_COST_USD: float = TAVILY_USD_PER_CREDIT * TAVILY_CREDITS_PER_SEARCH
 
+# Image generation pricing (USD per generated image)
+IMAGE_MODEL_PRICES_USD: Dict[str, float] = {
+    "gpt-image-1": 0.04,
+    "dall-e-3": 0.04,
+}
+
 
 def compute_llm_cost_micro_usd(model_id: str, input_tokens: int, output_tokens: int) -> int:
     """Compute LLM call cost in micro-dollars (1 USD = 1,000,000 micro-USD)."""
@@ -49,6 +55,12 @@ def compute_llm_cost_micro_usd(model_id: str, input_tokens: int, output_tokens: 
 def compute_search_cost_micro_usd() -> int:
     """Compute a single search call cost in micro-dollars."""
     return round(SEARCH_CALL_COST_USD * 1_000_000)
+
+
+def compute_image_cost_micro_usd(model_id: str) -> int:
+    """Compute a single image generation call cost in micro-dollars."""
+    usd = IMAGE_MODEL_PRICES_USD.get(model_id, 0.04)
+    return round(usd * 1_000_000)
 
 
 def usd_to_pkr_approx(usd: Optional[float]) -> Optional[int]:

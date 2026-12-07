@@ -249,6 +249,8 @@ def build_approval_blocks(
     needs_review: bool = False,
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
+    image_alt_text: Optional[str] = None,
+    can_regenerate: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Builds the Block Kit message layout:
@@ -330,13 +332,13 @@ def build_approval_blocks(
         blocks.append({
             "type": "image",
             "slack_file": {"id": image_file_id},
-            "alt_text": "Post image preview",
+            "alt_text": (image_alt_text or "Post image preview")[:2000],
         })
     elif signed_image_url:
         blocks.append({
             "type": "image",
             "image_url": signed_image_url,
-            "alt_text": "Post image preview",
+            "alt_text": (image_alt_text or "Post image preview")[:2000],
         })
 
     if image_file_id or signed_image_url:
@@ -377,12 +379,12 @@ def build_approval_blocks(
                 "action_id": "reject_post",
                 "value": str(post_id),
             },
-            {
+            *([{
                 "type": "button",
                 "text": {"type": "plain_text", "text": "Regenerate", "emoji": True},
                 "action_id": "regenerate_post",
                 "value": str(post_id),
-            },
+            }] if can_regenerate else []),
         ],
     })
 
@@ -400,6 +402,8 @@ def post_approval_message(
     needs_review: bool = False,
     first_comment: Optional[str] = None,
     publish_notice: Optional[str] = None,
+    image_alt_text: Optional[str] = None,
+    can_regenerate: bool = True,
 ) -> Tuple[str, str, str]:
     """
     Posts the approval message to Slack with retries and graceful image fallbacks.
@@ -434,6 +438,8 @@ def post_approval_message(
             needs_review=needs_review,
             first_comment=first_comment,
             publish_notice=publish_notice,
+            image_alt_text=image_alt_text,
+            can_regenerate=can_regenerate,
         )
         payload = {
             "channel": channel_id,
@@ -518,6 +524,47 @@ def update_message_after_decision(
             return bool(data.get("ok"))
     except Exception as exc:
         logger.debug(f"Slack chat.update error: {exc}")
+        return False
+
+
+def update_message_after_regeneration(
+    bot_token: str,
+    channel_id: str,
+    message_ts: str,
+    post: Any,
+    image_file_id: Optional[str],
+    signed_image_url: Optional[str],
+) -> bool:
+    if not bot_token or not channel_id or not message_ts:
+        return False
+    image_spec = getattr(post, "image_spec", None) or {}
+    payload = {
+        "channel": channel_id,
+        "ts": message_ts,
+        "text": f"New post ready for review: {getattr(post, 'topic_title', 'Post')}",
+        "blocks": build_approval_blocks(
+            post_id=post.id,
+            caption=post.caption,
+            topic_title=post.topic_title,
+            image_file_id=image_file_id,
+            signed_image_url=signed_image_url,
+            needs_review=bool(getattr(post, "needs_review", False)),
+            first_comment=image_spec.get("first_comment"),
+            image_alt_text=image_spec.get("alt_text"),
+            can_regenerate=getattr(post, "media_format", None) == "ai_image",
+        ),
+    }
+    headers = {
+        "Authorization": f"Bearer {bot_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            response = client.post(SLACK_CHAT_UPDATE_URL, json=payload, headers=headers)
+            data = response.json()
+            return bool(data.get("ok"))
+    except Exception as exc:
+        logger.warning(f"Slack preview update failed after image regeneration: {type(exc).__name__}")
         return False
 
 
@@ -657,6 +704,8 @@ def notify_slack_approval(db: Any, post: Any) -> Optional[str]:
                 needs_review=getattr(post, "needs_review", False),
                 first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
                 publish_notice=publish_notice,
+                image_alt_text=(getattr(post, "image_spec", None) or {}).get("alt_text"),
+                can_regenerate=getattr(post, "media_format", None) == "ai_image",
             )
             db.execute(
                 text(
@@ -768,13 +817,6 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
     message_ts = container_data.get("message_ts") or message_data.get("ts")
     response_url = payload.get("response_url")
 
-    if action_id == "regenerate_post":
-        send_ephemeral_response(
-            response_url,
-            "Image regeneration is coming soon — using the default preview image for now. Use Approve or Reject to decide on this post.",
-        )
-        return {"status": "regenerate_placeholder"}
-
     # 1. Enforce rate limiting (30 requests/min per Slack user)
     from app.core.limiter import is_rate_limited
     if slack_user_id and is_rate_limited(f"slack_action:{slack_user_id}", max_requests=30, window_seconds=60):
@@ -799,6 +841,7 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         from fastapi import HTTPException
         from app.models.slack import SlackApprovalMessage, SlackIntegration
         from app.models.post import Post
+        from app.models.approval import Approval
         from app.core.crypto import decrypt_text
         from app.services.approval import decide_approval
 
@@ -842,6 +885,60 @@ def handle_block_action(payload: Dict[str, Any], db: Optional[Any] = None) -> Di
         if not post:
             send_ephemeral_response(response_url, "Post not found.")
             return {"status": "not_found"}
+
+        if action_id == "regenerate_post":
+            approval = db.query(Approval).filter(Approval.post_id == post_id).first()
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            if (
+                post.status != "awaiting_approval"
+                or not approval
+                or approval.decision is not None
+                or approval.expires_at <= now_utc
+            ):
+                send_ephemeral_response(response_url, "This post is no longer pending approval.")
+                return {"status": "not_pending"}
+            if getattr(post, "media_format", None) != "ai_image":
+                send_ephemeral_response(response_url, "This post has no character image to regenerate.")
+                return {"status": "no_character_image"}
+
+            try:
+                from app.services.image import (
+                    generate_signed_image_url,
+                    regenerate_approval_image,
+                    render_post_image,
+                )
+
+                regenerated = regenerate_approval_image(post, db)
+                bot_token = decrypt_text(integration.bot_token_encrypted)
+                image_bytes = render_post_image(post.image_spec, width_target=1200)
+                image_file_id = upload_file_external(bot_token, image_bytes)
+                signed_url = generate_signed_image_url(post.id)
+                updated = update_message_after_regeneration(
+                    bot_token=bot_token,
+                    channel_id=target_channel,
+                    message_ts=target_message_ts,
+                    post=post,
+                    image_file_id=image_file_id,
+                    signed_image_url=signed_url,
+                )
+                if not updated:
+                    send_ephemeral_response(
+                        response_url,
+                        "The image was regenerated, but Slack could not refresh the preview. Reopen the approval page to view it.",
+                    )
+                    return {"status": "regenerated_preview_update_failed"}
+                send_ephemeral_response(
+                    response_url,
+                    "The image was regenerated and the approval preview has been updated.",
+                )
+                return {"status": "regenerated", "media_format": regenerated["media_format"]}
+            except ValueError as exc:
+                send_ephemeral_response(response_url, str(exc))
+                return {"status": "regeneration_limit"}
+            except Exception as exc:
+                logger.error("Slack image regeneration failed: %s", type(exc).__name__)
+                send_ephemeral_response(response_url, "Image regeneration failed. Please try again later.")
+                return {"status": "regeneration_failed"}
 
         decision = "approved" if action_id == "approve_post" else "rejected"
 

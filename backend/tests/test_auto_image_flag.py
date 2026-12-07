@@ -42,6 +42,7 @@ def test_build_post_image_spec_and_post_has_image():
         chosen={"title": "Topic"},
         profile=profile,
         auto_image_enabled=True,
+        media_format="branded_card",
     )
     assert with_image["headline"] == "Real Headline"
     assert with_image["template_version"] == "v1"
@@ -219,7 +220,10 @@ def test_notify_slack_approval_skips_image_for_text_only_post():
     db.query.return_value.filter.return_value.first.side_effect = [integration, profile]
     db.execute.return_value.scalar_one_or_none.return_value = uuid.uuid4()
 
-    with patch("app.services.image.render_post_image") as mock_render, patch(
+    with patch(
+        "app.services.entitlements.get_entitlements",
+        return_value={"status": "active", "features": {"approval_slack": True}},
+    ), patch("app.services.image.render_post_image") as mock_render, patch(
         "app.services.slack.upload_file_external"
     ) as mock_upload, patch(
         "app.services.image.generate_signed_image_url"
@@ -238,53 +242,25 @@ def test_notify_slack_approval_skips_image_for_text_only_post():
 
 
 def test_pipeline_run_skips_image_headline_when_flag_false():
-    from app.agents.detector import DetectorLLMOutput, LLMSubScores
-    from app.agents.drafter import DrafterOutput
-    from app.agents.gtm import GTMBriefOutput, GTMReviewOutput
     from app.services.pipeline import execute_pipeline
-    from tests.test_pipeline_loop import _CLEAN_CAPTION, MockSearchAdapter, MockStructuredChatModel, _make_candidate, _make_finder_resp
+    from tests.test_pipeline_loop import _CLEAN_CAPTION
 
-    cand = _make_candidate(1)
-    models = {
-        "fast": MockStructuredChatModel(default_response={"queries": ["q1", "q2", "q3"]}),
-        "finder": MockStructuredChatModel(default_response=_make_finder_resp(cand)),
-        "gtm_brief": MockStructuredChatModel(
-            default_response=GTMBriefOutput(
-                hook_options=["H1", "H2", "H3"],
-                chosen_hook="PostgreSQL 16 dropped buffer locks by 42%.",
-                structure_lines=["1. A", "2. B", "3. C", "4. D"],
-                ending_strategy="Decisive close [END-01].",
-                notes=["[HOOK-01] Valid opening."],
-            )
-        ),
-        "gtm_review": MockStructuredChatModel(
-            default_response=GTMReviewOutput(hook_strength=9, review_notes=["Strong [HOOK-01]"])
-        ),
-        "drafter": MockStructuredChatModel(
-            default_response=DrafterOutput(
-                post_text=_CLEAN_CAPTION,
-                hashtags=["PostgreSQL", "DatabaseInternals"],
-                image_headline="Should Be Stripped",
-            )
-        ),
-        "detector": MockStructuredChatModel(
-            default_response=DetectorLLMOutput(
-                sub_scores=LLMSubScores(vocabulary=5, structure=5, rhythm=5, specificity=5, tone=5),
-                llm_score=5,
-                findings=[],
-            )
-        ),
+    flow_result = {
+        "status": "succeeded",
+        "draft": {"post_text": _CLEAN_CAPTION},
+        "chosen": {"title": "Pipeline test"},
     }
-
-    with patch("app.services.checks.generate_companion_image_headline") as mock_img_hl:
+    with patch(
+        "app.services.writing_flow.run_writing_flow",
+        return_value=flow_result,
+    ), patch("app.services.image_gen.generate_post_image") as mock_image:
         final_state = execute_pipeline(
             user_id="user_test_auto_img",
             profile_dict={"role_title": "Database Engineer"},
             history=[],
-            search_tool=MockSearchAdapter([cand]),
-            models=models,
+            use_customization=False,
         )
 
-    mock_img_hl.assert_not_called()
+    mock_image.assert_not_called()
     assert final_state.get("status") == "succeeded"
-    assert "image_headline" not in (final_state.get("draft") or {})
+    assert final_state.get("media_format") == "text_only"
