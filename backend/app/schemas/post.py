@@ -3,6 +3,13 @@ import uuid
 from pydantic import BaseModel, Field, field_validator
 
 
+class BrandWarning(BaseModel):
+    missing: List[str] = []
+    message: str
+    action_label: str
+    action_path: str
+
+
 class PostApprovalInfo(BaseModel):
     state: str
     expires_at: Optional[str] = None
@@ -29,6 +36,10 @@ class PostListItem(BaseModel):
     topic_label: Optional[str] = None
     key_facts: Optional[List[Dict[str, Any]]] = None
     has_image: bool = True
+    image_url: Optional[str] = None
+    thumb_url: Optional[str] = None
+    image_status: str = "none"
+    image_alt_text: Optional[str] = None
 
 
 class PaginatedPostsResponse(BaseModel):
@@ -67,10 +78,16 @@ class PostDetail(BaseModel):
     topic_label: Optional[str] = None
     key_facts: Optional[List[Dict[str, Any]]] = None
     has_image: bool = True
+    image_url: Optional[str] = None
+    thumb_url: Optional[str] = None
+    image_status: str = "none"
+    image_alt_text: Optional[str] = None
+    brand_warning: Optional[BrandWarning] = None
 
 
 class PlaygroundRunCreateRequest(BaseModel):
     topic_hint: Optional[str] = None
+    generate_image: Optional[bool] = None
     model_config = {"extra": "ignore"}
 
 
@@ -128,6 +145,12 @@ class PlaygroundRunDetail(BaseModel):
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     created_at: str
+    post_id: Optional[uuid.UUID] = None
+    image_url: Optional[str] = None
+    thumb_url: Optional[str] = None
+    image_status: str = "none"
+    image_alt_text: Optional[str] = None
+    brand_warning: Optional[BrandWarning] = None
 
 
 class PostAgentTraceResponse(BaseModel):

@@ -168,7 +168,7 @@ class Settings(BaseSettings):
     SLACK_REDIRECT_URI: Optional[str] = None
     SLACK_APP_TOKEN: Optional[str] = None
     SLACK_SIGNING_SECRET: Optional[str] = None
-    SLACK_SCOPES: str = "chat:write,im:write"
+    SLACK_SCOPES: str = "chat:write,im:write,files:write,files:read"
 
     # Customization module settings
     CUSTOMIZATION_ENABLED: bool = False
@@ -204,6 +204,10 @@ class Settings(BaseSettings):
     RETRIEVAL_EXEMPLARS_TOP_K: int = 3
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
     ENABLE_IMAGES: bool = True
+    PLAYGROUND_GENERATE_IMAGE_DEFAULT: bool = True
+    TEST_LAB_GENERATE_IMAGE_DEFAULT: bool = False
+    TEST_LAB_MAX_IMAGES_PER_BATCH: int = 3
+    IMAGE_STEP_TIMEOUT_SECONDS: int = 60
 
     @field_validator("STORAGE_BACKEND")
     @classmethod
