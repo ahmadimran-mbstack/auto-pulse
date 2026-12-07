@@ -56,11 +56,13 @@ def test_valid_token_returns_user_profile(client, monkeypatch, ed25519_keys):
     response = client.get("/me", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 200
-    assert response.json() == {
-        "id": "user-42",
-        "email": "student@example.com",
-        "name": "Alex Smith",
-    }
+    data = response.json()
+    assert data["id"] == "user-42"
+    assert data["email"] == "student@example.com"
+    assert data["name"] == "Alex Smith"
+    assert data["status"] == "active"
+    assert "is_admin" in data
+    assert "onboarding_completed" in data
 
 
 # Test case: missing Authorization header returns 401 with standard error shape

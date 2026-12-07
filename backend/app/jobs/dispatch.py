@@ -503,6 +503,22 @@ def generate_draft_for_user(db: Session, profile: Profile, run_date: datetime.da
             f"(ai_score={post.ai_score}, needs_review={post.needs_review})"
         )
 
+        if settings.ENABLE_IMAGES:
+            from app.models.slack import SlackIntegration
+            from app.services.post_images import attach_image_to_post
+
+            has_slack = (
+                db.query(SlackIntegration)
+                .filter(SlackIntegration.user_id == profile.user_id, SlackIntegration.status == "connected")
+                .first()
+                is not None
+            )
+            attach_image_to_post(
+                post,
+                headline=draft.get("image_headline"),
+                preupload_to_slack=has_slack,
+            )
+
         # Send approval immediately only if publish time is closer than lead time; otherwise wait for approval_send_at
         if tl.too_close or tl.effective_approval_at_utc <= datetime.datetime.now(datetime.timezone.utc):
             request_approval(db, post)

@@ -460,7 +460,6 @@ def render_approval_email(
         f"{notice_line}{review_notice_plain}\n\n"
         f"Topic: {topic_title}\n\n"
         f"Caption:\n{caption}{first_comment_plain}\n\n"
-        f"Image QA Score: {dummy_qa_score} / 100 (Passed · Preview)\n\n"
         f"Approve: {approve_action_url}\n"
         f"Reject: {reject_action_url}\n"
         f"Regenerate: {regenerate_action_url}\n\n"
@@ -475,7 +474,7 @@ def render_approval_email(
     escaped_notice = html.escape(notice_line)
 
     image_block_html = (
-        f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n      <img src="{image_url}" alt="Post graphic preview" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n      <div style="margin-top: 10px; display: inline-block; background-color: #0f172a; border: 1px solid #334155; border-radius: 999px; padding: 6px 14px; font-size: 12px; color: #cbd5e1;">Image QA Score: <strong style="color: #4ade80;">{dummy_qa_score} / 100</strong> · Passed (Preview)</div>\n    </div>\n"""
+        f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n      <img src="{image_url}" alt="Post graphic preview" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n    </div>\n"""
         if has_image
         else ""
     )
