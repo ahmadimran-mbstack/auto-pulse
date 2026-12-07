@@ -1,3 +1,5 @@
+import type { BrandWarning } from "@/types/posts";
+
 export type TestLabStepStatus =
   | "pending"
   | "running"
@@ -31,6 +33,11 @@ export interface TestLabPostPreview {
   first_comment?: string | null;
   approval_decision?: string | null;
   external_url?: string | null;
+  image_url?: string | null;
+  thumb_url?: string | null;
+  image_status?: string;
+  image_alt_text?: string | null;
+  brand_warning?: BrandWarning | null;
 }
 
 export interface TestLabStepErrorDetail {
@@ -46,6 +53,7 @@ export interface TestLabRun {
   status: TestLabRunStatus;
   topic_hint?: string | null;
   dry_run: boolean;
+  generate_image?: boolean;
   generate_at: string;
   approve_at: string;
   upload_at: string;
@@ -83,6 +91,7 @@ export interface TestLabStatus {
 export interface TestLabCreatePayload {
   topic_hint?: string;
   dry_run: boolean;
+  generate_image?: boolean;
   generate_at: string;
   approve_at: string;
   upload_at: string;

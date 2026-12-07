@@ -794,6 +794,44 @@ export async function generateDraft(replace: boolean = true): Promise<PostDetail
 }
 export const generateDraftNow = generateDraft;
 
+// Fetches the generated post image file as a raw Blob using fresh Bearer authentication
+export async function fetchPostImageFileBlob(
+  id: string,
+  isRetry: boolean = false
+): Promise<Blob> {
+  const token = await getFreshToken(isRetry);
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/image/file`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({
+      reason: "missing_token",
+      url,
+      status: 401,
+    });
+  }
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (response.status === 401 && !isRetry) {
+    return fetchPostImageFileBlob(id, true);
+  }
+
+  if (!response.ok) {
+    throw new ApiClientError(response.status, {
+      code: "image_error",
+      message: "Failed to load post image.",
+    });
+  }
+
+  return response.blob();
+}
+
 // Fetches the post branded image as a raw Blob using fresh Bearer authentication
 export async function fetchPostImageBlob(
   id: string,
@@ -939,8 +977,29 @@ export async function disconnectSlack(): Promise<import("@/types/connections").S
 // Writing Agents API Endpoints
 // ---------------------------------------------------------------------------
 
+export interface CreatePlaygroundRunInput {
+  topic_hint?: string;
+  generate_image?: boolean;
+}
+
+export async function getPlaygroundImageConfig(): Promise<{
+  default_generate_image: boolean;
+  median_image_seconds: number | null;
+}> {
+  return apiCall("/playground/image-config", {
+    method: "GET",
+    cache: "no-store",
+  });
+}
+
 // Enqueues an experimental playground run with writing agents (always uncached)
-export async function createPlaygroundRun(topicHint?: string): Promise<{ run_id: string; status?: string }> {
+export async function createPlaygroundRun(
+  input?: string | CreatePlaygroundRunInput
+): Promise<{ run_id: string; status?: string }> {
+  const bodyObj: CreatePlaygroundRunInput =
+    typeof input === "string"
+      ? { topic_hint: input }
+      : input || {};
   return apiCall<{ run_id: string; status?: string }>("/playground/runs", {
     method: "POST",
     cache: "no-store",
@@ -948,7 +1007,7 @@ export async function createPlaygroundRun(topicHint?: string): Promise<{ run_id:
       "Cache-Control": "no-cache, no-store",
       "Pragma": "no-cache",
     },
-    body: JSON.stringify(topicHint ? { topic_hint: topicHint } : {}),
+    body: JSON.stringify(bodyObj),
   });
 }
 
