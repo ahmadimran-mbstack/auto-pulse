@@ -160,10 +160,9 @@ def build_illustration_prompt(
 
     return (
         f"A single centered glossy 3D studio render of {clean_subj}, "
-        f"smooth volumetric 3D icon style with clean studio rim lighting, subtle soft glow, and {palette_phrase}. "
-        "Stick strictly to this brand color palette and white; avoid unrelated off-brand colors. "
-        "Isolated object on a pure transparent background, high contrast for a dark canvas, clean composition with no clutter. "
-        "No text, no letters, no numbers, no logos, no watermarks, no realistic human faces."
+        f"smooth volumetric 3D icon style with clean sharp edges, subtle soft studio rim glow, and {palette_phrase}. "
+        "Isolated single object on a plain dark transparent background, high contrast for a dark canvas, clean uncluttered composition. "
+        "Negative instructions: strictly no text, no letters, no numbers, no words, no logos, no watermarks, no realistic human faces, no clutter."
     )
 
 
