@@ -21,6 +21,7 @@ from app.services.image_gen.config import (
     PER_USER_MONTHLY_CAP_USD,
     get_openai_api_key,
     is_image_live,
+    is_test_mock_mode,
 )
 from app.services.image_gen.content_extractor import extract_image_content, headline_only_fallback
 from app.services.image_gen.fallback_card import draw_fallback_card
@@ -494,6 +495,7 @@ def _generate_brand_layout_image(
         cost_usd: float,
         attempts: int,
     ) -> Dict[str, Any]:
+        logger.warning(f"[IMAGE_GEN] path=error post_id={post_id} reason={reason} attempts={attempts}")
         return {
             "status": "failed",
             "image_path": None,
@@ -508,45 +510,18 @@ def _generate_brand_layout_image(
 
     content = headline_only_fallback(post_text)
     content["post_text"] = post_text
+
+    if is_test_mock_mode() and openai_client is None:
+        return _failed_result(content, "test_mock_mode", 0.0, 1)
+
     if text_card_only:
-        return _compose_and_return(
-            content=content,
-            ill_path=None,
-            status_val="ok",
-            reason="text_card",
-            cost_usd=0.0,
-            attempts=0,
-            is_mock=True,
-            used_fallback_layout=False,
-        )
+        return _failed_result(content, "illustration_required", 0.0, 0)
 
     if character_mode:
         from app.services.format_selector import inspect_character_intent
 
         if inspect_character_intent(user_prompt=character_description or "")["named_identity_reference"]:
-            return _compose_and_return(
-                content=content,
-                ill_path=None,
-                status_val="fallback_layout",
-                reason="blocked_named_identity",
-                cost_usd=0.0,
-                attempts=1,
-                is_mock=not is_image_live(),
-                used_fallback_layout=True,
-            )
-
-    # 1. Mock mode (default): zero AI calls, compose layout (b) or (c)
-    if not is_image_live():
-        return _compose_and_return(
-            content=content,
-            ill_path=None,
-            status_val="fallback_layout",
-            reason="mock_mode",
-            cost_usd=0.0,
-            attempts=1,
-            is_mock=True,
-            used_fallback_layout=True,
-        )
+            return _failed_result(content, "blocked_named_identity", 0.0, 1)
 
     if not character_mode:
         content = extract_image_content(
@@ -555,9 +530,12 @@ def _generate_brand_layout_image(
             text_model=text_model,
         )
         content["post_text"] = post_text
-        if len(content.get("bullets") or []) < 3:
-            from app.services.image_gen.content_extractor import build_fallback_bullets
-            content["bullets"] = build_fallback_bullets(post_text, max_items=3)
+        if (
+            content.get("used_headline_only_fallback")
+            or len(content.get("bullets") or []) < 3
+            or not str(content.get("illustration_subject") or "").strip()
+        ):
+            return _failed_result(content, "content_extraction_failed", 0.0, 1)
 
     # 3. Budget guard BEFORE any OpenAI image call
     if get_total_live_spend(db=db) >= budget_cap_usd or get_user_month_spend(user_id=user_id, db=db) >= per_user_monthly_cap_usd:
@@ -690,6 +668,7 @@ def _generate_brand_layout_image(
                     },
                     db=db,
                 )
+                logger.info(f"[IMAGE_GEN] path=live post_id={post_id} attempts={attempt} model={model}")
                 return {
                     "status": "ok",
                     "image_path": str(out_path),
