@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import { env } from "@/lib/env";
 import { formatDecisionDeadline } from "@/lib/posts";
@@ -10,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, AlertCircle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import type { PublicApprovalData, PublicApprovalState } from "@/types/posts";
 
 interface ApprovePageClientProps {
@@ -211,8 +212,18 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     return (
       <div className="min-h-screen bg-background text-foreground flex flex-col">
         <header className="border-b border-border bg-card px-6 h-14 flex items-center justify-between">
-          <Link href="/" className="font-display font-semibold text-h3 text-foreground">
-            AutoPulse
+          <Link href="/" className="flex items-center gap-2">
+            <Image
+              src="/logo-mark-blue-bg.png"
+              alt="AutoPulse logo"
+              width={26}
+              height={26}
+              priority
+              className="w-6 h-6 object-contain rounded-full shrink-0"
+            />
+            <span className="font-display font-semibold text-h3 text-foreground">
+              AutoPulse
+            </span>
           </Link>
         </header>
 
@@ -245,7 +256,17 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     return (
       <div className="min-h-screen bg-background text-foreground flex flex-col">
         <header className="border-b border-border bg-card px-6 h-14 flex items-center justify-between">
-          <div className="font-display font-semibold text-h3 text-foreground">AutoPulse</div>
+          <div className="flex items-center gap-2">
+            <Image
+              src="/logo-mark-blue-bg.png"
+              alt="AutoPulse logo"
+              width={26}
+              height={26}
+              priority
+              className="w-6 h-6 object-contain rounded-full shrink-0"
+            />
+            <span className="font-display font-semibold text-h3 text-foreground">AutoPulse</span>
+          </div>
         </header>
 
         <main className="flex-1 form-container w-full mx-auto px-6 py-10 space-y-6 text-left">
@@ -265,7 +286,17 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     return (
       <div className="min-h-screen bg-background text-foreground flex flex-col">
         <header className="border-b border-border bg-card px-6 h-14 flex items-center justify-between">
-          <div className="font-display font-semibold text-h3 text-foreground">AutoPulse</div>
+          <div className="flex items-center gap-2">
+            <Image
+              src="/logo-mark-blue-bg.png"
+              alt="AutoPulse logo"
+              width={26}
+              height={26}
+              priority
+              className="w-6 h-6 object-contain rounded-full shrink-0"
+            />
+            <span className="font-display font-semibold text-h3 text-foreground">AutoPulse</span>
+          </div>
         </header>
 
         <main className="flex-1 form-container w-full mx-auto px-6 py-16 text-left space-y-4">
@@ -307,9 +338,14 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
       <header className="border-b border-border bg-card sticky top-0 z-40">
         <div className="form-container mx-auto px-6 h-14 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2 group">
-            <div className="size-7 rounded-md bg-card border border-border flex items-center justify-center text-primary group-hover:border-primary/40 transition-colors">
-              <Activity className="size-4" strokeWidth={2} />
-            </div>
+            <Image
+              src="/logo-mark-blue-bg.png"
+              alt="AutoPulse logo"
+              width={26}
+              height={26}
+              priority
+              className="w-6 h-6 object-contain rounded-full shrink-0"
+            />
             <span className="font-display font-semibold text-h3 text-foreground">
               AutoPulse
             </span>

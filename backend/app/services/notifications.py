@@ -35,8 +35,8 @@ from app.services.email import (
 
 logger = logging.getLogger(__name__)
 
-_EMAIL_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="autopulse-email")
-_BACKOFF_SECONDS = (5, 30, 120)
+_EMAIL_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="autopulse-email")
+_BACKOFF_SECONDS = (4, 12, 30)
 _EMAIL_ADDR_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -401,6 +401,13 @@ def render_notification_template(
 
     if notification_type == "approval_request":
         raw_token = get_pending_approval_token(idempotency_key)
+        if not raw_token and payload.get("encrypted_token"):
+            try:
+                from app.core.crypto import decrypt_text
+                raw_token = decrypt_text(str(payload["encrypted_token"]))
+            except Exception as dec_exc:
+                logger.warning(f"Failed to decrypt queued approval token: {dec_exc}")
+                raw_token = None
         if not raw_token:
             raise EmailDeliveryError(
                 "Approval token is no longer in memory for this queued approval email",
@@ -503,7 +510,7 @@ def _drain_outbox_in_background() -> None:
         logger.error(f"Background email outbox drain failed: {exc}", exc_info=True)
 
 
-def reap_stuck_email_logs(db: Session, stuck_minutes: int = 5) -> int:
+def reap_stuck_email_logs(db: Session, stuck_minutes: int = 1) -> int:
     """Move rows stuck in 'sending' for longer than stuck_minutes back to 'queued'."""
     res = db.execute(
         text(

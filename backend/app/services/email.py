@@ -14,8 +14,8 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-EMAIL_CONNECT_TIMEOUT_SECONDS = 20.0
-EMAIL_READ_TIMEOUT_SECONDS = 20.0
+EMAIL_CONNECT_TIMEOUT_SECONDS = 8.0
+EMAIL_READ_TIMEOUT_SECONDS = 12.0
 
 _http_client_lock = threading.Lock()
 _http_client: Optional[httpx.Client] = None
@@ -364,8 +364,8 @@ def send_email_message(
 
     apply_email_headers(msg, idempotency_key=idempotency_key)
 
-    # Fallback: if primary failed 3 times in a row and a second provider is configured, use it
-    chosen = providers[1] if (attempt_number >= 4 and len(providers) > 1) else providers[0]
+    # Fallback: if primary failed on attempt 1 and a second provider is configured, switch on attempt 2+
+    chosen = providers[1] if (attempt_number >= 2 and len(providers) > 1) else providers[0]
 
     t0 = time.perf_counter()
     if chosen == "resend":
@@ -430,9 +430,6 @@ def render_approval_email(
     approve_action_url = f"{approve_url}?action=approve"
     reject_action_url = f"{approve_url}?action=reject"
     regenerate_action_url = f"{approve_url}?action=regenerate"
-    image_url = f"{settings.APP_BASE_URL.rstrip('/')}/public/approvals/{raw_token}/image.png"
-    escaped_image_alt = html.escape(image_alt_text or "Post graphic preview", quote=True)
-    dummy_qa_score = 94
 
     review_notice_plain = (
         "\n\n⚠️ Needs Review: AI-slop score did not meet target threshold (< 15) or checks flagged warnings."
@@ -482,12 +479,6 @@ def render_approval_email(
     escaped_deadline = html.escape(local_deadline)
     escaped_notice = html.escape(notice_line)
 
-    image_block_html = (
-        f"""\n    <div style="margin-bottom: 24px; text-align: center;">\n              <img src="{image_url}" alt="{escaped_image_alt}" style="max-width: 100%; height: auto; border-radius: 8px; border: 1px solid #334155;" />\n      <div style="margin-top: 10px; display: inline-block; background-color: #0f172a; border: 1px solid #334155; border-radius: 999px; padding: 6px 14px; font-size: 12px; color: #cbd5e1;">Image QA Score: <strong style="color: #4ade80;">{dummy_qa_score} / 100</strong> · Passed (Preview)</div>\n    </div>\n"""
-        if has_image
-        else ""
-    )
-
     html_content = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -503,7 +494,7 @@ def render_approval_email(
       <div style="font-weight: 600; color: #38bdf8; font-size: 14px; margin-bottom: 8px;">Topic: {escaped_topic}</div>
       <div style="color: #e2e8f0; font-size: 14px; line-height: 1.6;">{escaped_caption}</div>
     </div>
-    {first_comment_html}{image_block_html}
+    {first_comment_html}
 
     <p style="color: #cbd5e1; font-size: 14px; font-weight: 500;">Decide before {escaped_deadline}. After that this draft is skipped.</p>
 
@@ -540,8 +531,13 @@ def send_approval_email(
     can_regenerate: bool = True,
 ) -> None:
     import uuid
+    from app.core.crypto import encrypt_text
     idem = idempotency_key or f"approval:{uuid.uuid4().hex}"
     store_pending_approval_token(idem, raw_token)
+    try:
+        encrypted_token = encrypt_text(raw_token)
+    except Exception:
+        encrypted_token = ""
     _enqueue_via_outbox(
         to_email=to_email,
         notification_type="approval_request",
@@ -552,6 +548,7 @@ def send_approval_email(
             "local_deadline": local_deadline,
             "topic_title": topic_title,
             "caption": caption,
+            "encrypted_token": encrypted_token,
             "needs_review": needs_review,
             "first_comment": first_comment,
             "publish_notice": publish_notice,
