@@ -98,8 +98,8 @@ class Settings(BaseSettings):
     AUTO_IMAGE_ENABLED: bool = False
 
     # AI image generation settings (OpenAI Images API)
-    AI_IMAGE_ENABLED: bool = False
-    IMAGE_LIVE: bool = False
+    AI_IMAGE_ENABLED: bool = True
+    IMAGE_LIVE: bool = True
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_IMAGE_MODEL: str = "gpt-image-1"
     OPENAI_IMAGE_SIZE: str = "1024x1024"
