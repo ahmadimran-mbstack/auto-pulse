@@ -46,13 +46,18 @@ Think about how you shop when your sink leaks. You call the first plumber on the
 
 You do not need a huge team to fix this. A simple text back within two minutes keeps the caller from leaving.
 
+One local HVAC team tried sending a fast auto-reply whenever their office line rang twice. They saved four bookings in the first week alone.
+
+Start by checking how long callers wait after hours today. Even a short message saying you will call back by nine builds real trust.
+
 One missed call can cost you a good customer for years."""
 
 
 def test_good_post_passes_all_code_checks():
-    # Ensure GOOD_POST is within 120-200 words (pad slightly if needed)
+    # Ensure GOOD_POST is within 1000-1400 characters and 155-270 words
+    assert 1000 <= len(GOOD_POST) <= 1400, f"Expected 1000-1400 chars, got {len(GOOD_POST)}"
     wc = count_words(GOOD_POST)
-    assert 120 <= wc <= 200, f"Expected 120-200 words, got {wc}"
+    assert 155 <= wc <= 270, f"Expected 155-270 words, got {wc}"
     res = run_post_code_checks(GOOD_POST)
     assert res["passed"], f"Expected pass, got failures: {res['failures']}"
     assert res["metrics"]["longest_paragraph_sentences"] <= 2
@@ -169,7 +174,20 @@ def test_full_writing_flow_happy_path_with_mocks():
     para_out = ParagraphGateOutput(failing_paragraphs=[], hook_paid_off=True, hook_payoff_reason="")
     claim_out = ClaimCheckOutput(unsupported_sentences=[])
 
-    responses = [brief_out, hook_out, outline_out, draft_out, simp_out, para_out, claim_out]
+    from app.services.writing_flow import TopicSearchQueriesOutput
+    search_q_out = TopicSearchQueriesOutput(queries=["missed calls small business", "customer callback speed"])
+    responses = [search_q_out, brief_out, hook_out, outline_out, draft_out, simp_out, para_out, claim_out]
+
+    class FakeSearchTool:
+        def search(self, query, lookback_days=7, max_results=5):
+            return [
+                {
+                    "title": "Small Business Callback Study",
+                    "url": "https://example.com/callback-study",
+                    "published_at": "2026-12-01",
+                    "text": "Fast callbacks save bookings.",
+                }
+            ]
 
     class FakeDet:
         final_score = 8
@@ -195,11 +213,13 @@ def test_full_writing_flow_happy_path_with_mocks():
             main_model=fake_model,
             drafter_model=fake_model,
             detector_model=fake_model,
+            search_tool=FakeSearchTool(),
         )
 
     assert res["status"] == "succeeded"
     assert res["topic_title"] == "missed calls"
     assert res["ai_score"] == 8
     assert res["round"] == 0
-    assert res["counters"]["llm_calls"] == 8
+    assert res["counters"]["llm_calls"] == 9
     assert res["draft"]["post_text"] == GOOD_POST
+    assert res["sources"][0]["url"] == "https://example.com/callback-study"

@@ -198,8 +198,74 @@ def validate_image_content(out: ImageContentOutput) -> Tuple[bool, List[str]]:
     return len(errors) == 0, errors
 
 
+_FALLBACK_ICON_CYCLE: Tuple[str, ...] = (
+    "check-circle",
+    "trending-up",
+    "shield-check",
+    "zap",
+)
+
+_ICON_KEYWORD_MAP: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("grow", "growth", "scale", "revenue", "fast", "faster"), "trending-up"),
+    (("trust", "safe", "secure", "protect", "risk", "backup"), "shield-check"),
+    (("time", "hour", "minute", "delay", "wait", "slow", "schedule"), "clock"),
+    (("team", "customer", "client", "audience", "people", "staff"), "users"),
+    (("goal", "focus", "plan", "step", "metric", "result"), "target"),
+    (("idea", "learn", "know", "tip", "clear", "simple"), "lightbulb"),
+    (("message", "reply", "call", "chat", "voice", "story"), "message-circle"),
+)
+
+
+def _pick_icon_for_phrase(phrase: str, idx: int) -> str:
+    lower = phrase.lower()
+    for keywords, icon_name in _ICON_KEYWORD_MAP:
+        if any(kw in lower for kw in keywords) and icon_name in ALLOWED_ICONS:
+            return icon_name
+    return _FALLBACK_ICON_CYCLE[idx % len(_FALLBACK_ICON_CYCLE)]
+
+
+def build_fallback_bullets(post_text: str, max_items: int = 3) -> List[Dict[str, str]]:
+    """Build 3-4 short 2-5 word bullet points from post_text so bullets are never empty."""
+    lines = [ln.strip() for ln in (post_text or "").splitlines() if ln.strip()]
+    body_text = " ".join(lines[1:] if len(lines) > 1 else lines)
+    raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", body_text) if s.strip()]
+    if len(raw_sents) < 3:
+        raw_sents = [s.strip() for s in re.split(r"(?<=[.!?,;])\s+|\n+", post_text or "") if s.strip()]
+
+    bullets: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for sent in raw_sents:
+        cleaned = sent.replace("—", " ").replace("–", " ").replace("--", " ")
+        cleaned = re.sub(r"[^\w\s'-]", "", cleaned)
+        words = [w for w in cleaned.split() if w]
+        if len(words) < 2:
+            continue
+        short_words = words[:4] if len(words) >= 4 else words[:3]
+        phrase = " ".join(short_words).strip()
+        key = phrase.lower()
+        if not phrase or key in seen:
+            continue
+        seen.add(key)
+        bullets.append({"text": phrase, "icon": _pick_icon_for_phrase(phrase, len(bullets))})
+        if len(bullets) >= max(3, min(4, max_items)):
+            break
+
+    defaults = [
+        ("Keep steps simple", "check-circle"),
+        ("Save team time", "clock"),
+        ("Build steady growth", "trending-up"),
+    ]
+    for text_val, icon_val in defaults:
+        if len(bullets) >= 3:
+            break
+        if text_val.lower() not in seen:
+            bullets.append({"text": text_val, "icon": icon_val})
+            seen.add(text_val.lower())
+    return bullets[:4]
+
+
 def headline_only_fallback(post_text: str) -> Dict[str, Any]:
-    """Layout (c) fallback: first line of the post trimmed to 10 words, no bullets, no illustration."""
+    """Deterministic card content fallback with headline and 3 short bullets from post_text."""
     first_line = ""
     for ln in (post_text or "").splitlines():
         s = ln.strip()
@@ -209,11 +275,12 @@ def headline_only_fallback(post_text: str) -> Dict[str, Any]:
     words = re.findall(r"\S+", first_line)[:10]
     hl = " ".join(words).strip() or "Clear Steps for Better Results"
     hl = hl.replace("—", "-").replace("–", "-").replace("--", "-")
+    hl = re.sub(r"\s+([?!.,:;])", r"\1", hl)
     hi_words = words[-2:] if len(words) >= 2 else words
     return {
         "headline": hl,
         "highlight": " ".join(hi_words),
-        "bullets": [],
+        "bullets": build_fallback_bullets(post_text, max_items=3),
         "illustration_subject": "",
         "used_headline_only_fallback": True,
     }

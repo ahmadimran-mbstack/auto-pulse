@@ -720,6 +720,10 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
                 needsReview={needsReview}
                 onCancel={handleCancelRun}
                 isCancelling={cancelMutation.isPending}
+                generateImage={generateImage}
+                imageStatus={imageStatus}
+                imageUrl={postImageUrl}
+                onRetryImage={() => handleStartRun()}
               />
             </div>
           </div>
@@ -775,101 +779,125 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
               </div>
             </CardHeader>
             <CardContent className="p-4 sm:p-5 space-y-4">
+              {/* 1. Text area (or matching bordered skeleton in the exact same box) */}
               {isRunning && !editorText.trim() ? (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>
-                      {events.length > 0
-                        ? events[events.length - 1].message
-                        : "Starting writing agents..."}
-                    </span>
-                    <span className="tabular-nums font-medium text-foreground">
-                      {formatElapsedTimer(elapsedSeconds)}
-                    </span>
+                <div className="min-h-[300px] rounded-md border border-border bg-card px-3 py-2.5 flex flex-col justify-between gap-4">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>
+                        {events.length > 0
+                          ? events[events.length - 1].message
+                          : "Starting writing agents..."}
+                      </span>
+                      <span className="tabular-nums font-medium text-foreground">
+                        {formatElapsedTimer(elapsedSeconds)}
+                      </span>
+                    </div>
+
+                    {/* 6 short lines grouped into paragraphs with gaps */}
+                    <div className="space-y-4 pt-1">
+                      <div className="space-y-2">
+                        <Skeleton className="h-3.5 w-[90%] motion-reduce:animate-none" />
+                        <Skeleton className="h-3.5 w-[70%] motion-reduce:animate-none" />
+                      </div>
+                      <div className="space-y-2">
+                        <Skeleton className="h-3.5 w-[95%] motion-reduce:animate-none" />
+                        <Skeleton className="h-3.5 w-[60%] motion-reduce:animate-none" />
+                      </div>
+                      <div className="space-y-2">
+                        <Skeleton className="h-3.5 w-[85%] motion-reduce:animate-none" />
+                        <Skeleton className="h-3.5 w-[45%] motion-reduce:animate-none" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="space-y-2.5">
-                    <Skeleton className="h-4 w-3/4" />
-                    <Skeleton className="h-4 w-full" />
-                    <Skeleton className="h-4 w-5/6" />
-                    <Skeleton className="h-4 w-2/3" />
-                    <Skeleton className="h-4 w-full" />
-                    <Skeleton className="h-4 w-4/5" />
-                  </div>
-                  {generateImage && (
-                    <Skeleton className="h-40 w-40 rounded-md" />
-                  )}
+
                   <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1">
                     <p className="text-xs font-medium text-foreground">While you wait</p>
                     <p className="text-xs text-muted-foreground">
                       {WHILE_YOU_WAIT_TIPS[tipIndex]}
                     </p>
+                    <p className="text-[11px] text-muted-foreground/80 pt-0.5">
+                      You can leave this page — your post will keep running and save to Drafts.
+                    </p>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    You can leave this page — your post will keep running and save to Drafts.
-                  </p>
                 </div>
               ) : (
-                <div className="space-y-4 transition-opacity duration-500 motion-reduce:transition-none">
-                  <Textarea
-                    value={editorText}
-                    onChange={(e) => setEditorText(e.target.value)}
-                    placeholder="Your generated LinkedIn post will appear here, or start typing your own draft..."
-                    className="min-h-[360px] resize-y text-sm leading-relaxed bg-card border-border focus-visible:ring-1"
-                  />
-                  <LimitMeter
-                    current={editorText.length}
-                    min={policyMin}
-                    max={policyMax}
-                  />
+                <Textarea
+                  value={editorText}
+                  onChange={(e) => setEditorText(e.target.value)}
+                  placeholder="Your generated LinkedIn post will appear here, or start typing your own draft..."
+                  className="min-h-[300px] resize-y text-sm leading-relaxed bg-card border-border focus-visible:ring-1 animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                />
+              )}
+
+              {/* 2. Post image label + fixed 1:1 square image slot */}
+              {(isImageGenerating || postImageUrl || imageStatus === "failed" || (isRunning && generateImage)) && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between max-w-[360px]">
+                    <span className="text-xs font-medium text-muted-foreground inline-flex items-center gap-1.5">
+                      <ImageIcon className="size-3.5" />
+                      <span>Post image</span>
+                    </span>
+                    {imageStatus === "fallback_layout" && (
+                      <span className="text-xs text-muted-foreground">Simple layout</span>
+                    )}
+                  </div>
+                  <div className="w-full max-w-[360px] aspect-square rounded-md border border-border bg-muted/30 overflow-hidden flex items-center justify-center">
+                    {postImageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={postImageUrl}
+                        alt={imageAltText || "Generated post visual"}
+                        className="size-full object-cover animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                      />
+                    ) : imageStatus === "failed" ? (
+                      <div className="flex flex-col items-center gap-2 p-4 text-center">
+                        <CircleX className="size-5 text-status-danger-fg" />
+                        <p className="text-xs text-muted-foreground">
+                          Could not generate image. Your post is ready.
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleStartRun()}
+                          className="h-7 px-2.5 text-xs gap-1.5"
+                        >
+                          <RotateCcw className="size-3 stroke-[1.75]" />
+                          <span>Retry</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <Skeleton className="size-full rounded-none motion-reduce:animate-none" />
+                    )}
+                  </div>
                 </div>
               )}
+
+              {/* 3. Brand name warning (small inline notice) */}
+              {brandWarning && (
+                <div className="flex flex-col gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-2 text-foreground">
+                    <AlertTriangle className="size-3.5 shrink-0 text-amber-500" />
+                    <span>{brandWarning.message}</span>
+                  </div>
+                  <Link
+                    href={brandWarning.action_path || "/app/customize?tab=business"}
+                    className="font-medium underline underline-offset-2 text-foreground shrink-0"
+                  >
+                    {brandWarning.action_label || "Add brand details"}
+                  </Link>
+                </div>
+              )}
+
+              {/* 4. Character meter at the very bottom of the card */}
+              <LimitMeter
+                current={editorText.length}
+                min={policyMin}
+                max={policyMax}
+              />
             </CardContent>
           </Card>
-
-          {brandWarning && (
-            <div className="flex flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-2.5 text-sm text-foreground">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
-                <span>{brandWarning.message}</span>
-              </div>
-              <Button asChild type="button" size="sm" variant="outline">
-                <Link href={brandWarning.action_path || "/app/customize?tab=business"}>
-                  {brandWarning.action_label || "Add brand details"}
-                </Link>
-              </Button>
-            </div>
-          )}
-
-          {(isImageGenerating || postImageUrl) && (
-            <Card className="border border-border bg-card shadow-none rounded-lg">
-              <CardHeader className="p-4 sm:p-5 pb-3 border-b border-border flex flex-row items-center justify-between gap-2 space-y-0">
-                <div className="flex items-center gap-2">
-                  <ImageIcon className="size-4 text-muted-foreground" />
-                  <CardTitle className="text-sm font-medium text-foreground">
-                    Post image
-                  </CardTitle>
-                </div>
-                {imageStatus === "fallback_layout" && (
-                  <span className="text-xs text-muted-foreground">Simple layout</span>
-                )}
-              </CardHeader>
-              <CardContent className="p-4 sm:p-5">
-                {isImageGenerating && !postImageUrl ? (
-                  <div className="space-y-2">
-                    <Skeleton className="h-[260px] w-[260px] rounded-md" />
-                    <p className="text-xs text-muted-foreground">Creating your image...</p>
-                  </div>
-                ) : postImageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={postImageUrl}
-                    alt={imageAltText || "Generated post visual"}
-                    className="w-full max-w-[420px] rounded-md border border-border object-contain"
-                  />
-                ) : null}
-              </CardContent>
-            </Card>
-          )}
 
           {firstComment.trim().length > 0 && (
             <Card className="border border-border bg-card shadow-none rounded-lg">

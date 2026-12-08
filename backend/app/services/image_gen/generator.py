@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from app.services.image_gen.brand_kit import get_brand_kit
+from app.services.image_gen.brand_kit import get_brand_kit, normalize_hex
 from app.services.image_gen.composer import compose_post_image
 from app.services.image_gen.config import (
     BUDGET_CAP_USD,
@@ -488,7 +488,26 @@ def _generate_brand_layout_image(
             ),
         }
 
+    def _failed_result(
+        content_val: Dict[str, Any],
+        reason: str,
+        cost_usd: float,
+        attempts: int,
+    ) -> Dict[str, Any]:
+        return {
+            "status": "failed",
+            "image_path": None,
+            "cost_usd": round(cost_usd, 6),
+            "attempts": attempts,
+            "failure_reason": reason,
+            "used_fallback_card": False,
+            "used_fallback_layout": False,
+            "brand_warning": brand_warning,
+            "content": content_val,
+        }
+
     content = headline_only_fallback(post_text)
+    content["post_text"] = post_text
     if text_card_only:
         return _compose_and_return(
             content=content,
@@ -535,19 +554,14 @@ def _generate_brand_layout_image(
             brand_name=str(brand_kit.get("brand_name") or ""),
             text_model=text_model,
         )
+        content["post_text"] = post_text
+        if len(content.get("bullets") or []) < 3:
+            from app.services.image_gen.content_extractor import build_fallback_bullets
+            content["bullets"] = build_fallback_bullets(post_text, max_items=3)
 
     # 3. Budget guard BEFORE any OpenAI image call
     if get_total_live_spend(db=db) >= budget_cap_usd or get_user_month_spend(user_id=user_id, db=db) >= per_user_monthly_cap_usd:
-        return _compose_and_return(
-            content=content,
-            ill_path=None,
-            status_val="fallback_layout",
-            reason="budget_blocked",
-            cost_usd=0.0,
-            attempts=1,
-            is_mock=False,
-            used_fallback_layout=True,
-        )
+        return _failed_result(content, "budget_blocked", 0.0, 1)
 
     # 4. Regenerate cap per post
     existing_gens = get_post_live_generation_count(post_id=post_id, db=db)
@@ -572,21 +586,23 @@ def _generate_brand_layout_image(
     )
     if not subject or content.get("used_headline_only_fallback"):
         if not character_mode:
-            return _compose_and_return(
-                content=content,
-                ill_path=None,
-                status_val="fallback_layout",
-                reason="content_fallback_layout_c",
-                cost_usd=0.0,
-                attempts=1,
-                is_mock=False,
-                used_fallback_layout=True,
-            )
+            return _failed_result(content, "missing_illustration_subject", 0.0, 1)
 
-    # 5. Cache check by hash of (subject, color_name, model, quality, size)
-    primary_hex = str(brand_kit.get("primary") or "#2F80FF")
+    # 5. Cache check by hash of (version, subject, brand colors/hex, model, quality, size)
+    primary_hex = normalize_hex(brand_kit.get("primary")) or "#2F80FF"
+    secondary_hex = normalize_hex(brand_kit.get("secondary")) or ""
     color_name = hex_to_color_name(primary_hex)
-    cache_key = compute_illustration_cache_key(subject, color_name, model, quality, size)
+    secondary_color_name = hex_to_color_name(secondary_hex) if secondary_hex else ""
+    cache_key = compute_illustration_cache_key(
+        subject,
+        color_name,
+        model,
+        quality,
+        size,
+        secondary_color_name=secondary_color_name,
+        primary_hex=primary_hex,
+        secondary_hex=secondary_hex,
+    )
     cached_ill = get_cached_prompt_image(cache_key)
     if cached_ill and not regenerate:
         ok, _ = run_illustration_checks(cached_ill, expected_size=1024)
@@ -607,23 +623,14 @@ def _generate_brand_layout_image(
     if client is None:
         api_key = get_openai_api_key()
         if not api_key:
-            return _compose_and_return(
-                content=content,
-                ill_path=None,
-                status_val="fallback_layout",
-                reason="missing_openai_api_key",
-                cost_usd=0.0,
-                attempts=1,
-                is_mock=False,
-                used_fallback_layout=True,
-            )
+            return _failed_result(content, "missing_openai_api_key", 0.0, 1)
         from openai import OpenAI
         client = OpenAI(api_key=api_key)
 
     ill_prompt = (
-        build_character_illustration_prompt(subject, primary_hex)
+        build_character_illustration_prompt(subject, primary_hex, secondary_hex=secondary_hex or None)
         if character_mode
-        else build_illustration_prompt(subject, primary_hex)
+        else build_illustration_prompt(subject, primary_hex, secondary_hex=secondary_hex or None)
     )
     total_cost_spent = 0.0
     logged_cost_spent = 0.0
@@ -633,17 +640,7 @@ def _generate_brand_layout_image(
         if (get_total_live_spend(db=db) + total_cost_spent) >= budget_cap_usd or (
             get_user_month_spend(user_id=user_id, db=db) + total_cost_spent
         ) >= per_user_monthly_cap_usd:
-            return _compose_and_return(
-                content=content,
-                ill_path=None,
-                status_val="fallback_layout",
-                reason="budget_blocked",
-                cost_usd=total_cost_spent,
-                attempts=attempt,
-                is_mock=False,
-                used_fallback_layout=True,
-                log_cost_usd=max(0.0, total_cost_spent - logged_cost_spent),
-            )
+            return _failed_result(content, "budget_blocked", total_cost_spent, attempt)
 
         try:
             resp = client.images.generate(
@@ -739,26 +736,6 @@ def _generate_brand_layout_image(
                 db=db,
             )
             if last_reason == "moderation_refusal":
-                return _compose_and_return(
-                    content=content,
-                    ill_path=None,
-                    status_val="fallback_layout",
-                    reason=last_reason,
-                    cost_usd=total_cost_spent,
-                    attempts=attempt,
-                    is_mock=False,
-                    used_fallback_layout=True,
-                    log_event=False,
-                )
+                return _failed_result(content, last_reason, total_cost_spent, attempt)
 
-    return _compose_and_return(
-        content=content,
-        ill_path=None,
-        status_val="fallback_layout",
-        reason=last_reason,
-        cost_usd=total_cost_spent,
-        attempts=max_attempts,
-        is_mock=False,
-        used_fallback_layout=True,
-        log_cost_usd=max(0.0, total_cost_spent - logged_cost_spent),
-    )
+    return _failed_result(content, last_reason, total_cost_spent, max_attempts)

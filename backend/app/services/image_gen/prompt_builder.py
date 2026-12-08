@@ -132,25 +132,61 @@ def hex_to_color_name(hex_color: str) -> str:
     return best_name
 
 
-def build_illustration_prompt(subject: str, primary_hex: str) -> str:
-    """Build a flat-vector object illustration prompt on a transparent background."""
+def _format_hex(hex_color: Optional[str]) -> str:
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+        return f"#{s.upper()}"
+    return ""
+
+
+def build_illustration_prompt(
+    subject: str,
+    primary_hex: str,
+    secondary_hex: Optional[str] = None,
+) -> str:
+    """Build a glossy 3D studio object illustration prompt on a transparent background."""
     clean_subj = " ".join((subject or "glowing lightbulb").strip().split())[:100]
-    color_name = hex_to_color_name(primary_hex)
+    p_hex = _format_hex(primary_hex) or "#2F80FF"
+    s_hex = _format_hex(secondary_hex)
+    primary_name = hex_to_color_name(p_hex)
+    secondary_name = hex_to_color_name(s_hex) if s_hex else ""
+    if s_hex and s_hex != p_hex:
+        palette_phrase = (
+            f"dominant brand color {primary_name} ({p_hex}) and secondary accent {secondary_name} ({s_hex}) "
+            "with crisp white highlights"
+        )
+    else:
+        palette_phrase = f"dominant brand color {primary_name} ({p_hex}) with crisp white highlights"
+
     return (
-        f"A single clean flat-vector illustration of {clean_subj}, centered, with crisp geometric shapes "
-        f"and a limited brand palette of {color_name} and white. Transparent background. "
-        "No text, no logos, no watermarks, no people, no photorealism."
+        f"A single centered glossy 3D studio render of {clean_subj}, "
+        f"smooth volumetric 3D icon style with clean studio rim lighting, subtle soft glow, and {palette_phrase}. "
+        "Stick strictly to this brand color palette and white; avoid unrelated off-brand colors. "
+        "Isolated object on a pure transparent background, high contrast for a dark canvas, clean composition with no clutter. "
+        "No text, no letters, no numbers, no logos, no watermarks, no realistic human faces."
     )
 
 
-def build_character_illustration_prompt(description: str, primary_hex: str) -> str:
-    """Build the fixed flat-vector character prompt with explicit identity and text exclusions."""
+def build_character_illustration_prompt(
+    description: str,
+    primary_hex: str,
+    secondary_hex: Optional[str] = None,
+) -> str:
+    """Build the fixed flat-vector character prompt with explicit brand colors and text exclusions."""
     safe_description = " ".join((description or "a friendly professional explaining an idea").split())[:220]
-    color_name = hex_to_color_name(primary_hex)
+    p_hex = _format_hex(primary_hex) or "#2F80FF"
+    s_hex = _format_hex(secondary_hex)
+    color_name = hex_to_color_name(p_hex)
+    secondary_name = hex_to_color_name(s_hex) if s_hex else ""
+    palette = (
+        f"{color_name} ({p_hex}) and {secondary_name} ({s_hex}) with white"
+        if s_hex and s_hex != p_hex
+        else f"{color_name} ({p_hex}) with white"
+    )
     return (
         "Create one original character-driven editorial illustration in a fixed, clean flat-vector style. "
         "Use simple geometric shapes, crisp vector edges, minimal details, and a limited brand palette "
-        f"featuring {color_name} with white. Scene description: {safe_description}. "
+        f"featuring {palette}. Stick strictly to these brand colors. Scene description: {safe_description}. "
         "Use a transparent background and leave the character silhouette clear. "
         "Negative list: no text, logos, watermarks, real-person likeness, existing or famous fictional "
         "characters, photorealism, or extra characters."
@@ -163,7 +199,13 @@ def compute_illustration_cache_key(
     model: str,
     quality: str,
     size: str,
+    secondary_color_name: str = "",
+    primary_hex: str = "",
+    secondary_hex: str = "",
 ) -> str:
-    """Compute SHA-256 cache key of (subject, color_name, model, quality, size)."""
-    payload = f"{subject.strip().lower()}||{color_name.strip().lower()}||{model}||{quality}||{size}".encode("utf-8")
+    """Compute SHA-256 cache key of (version, subject, brand colors/hex, model, quality, size)."""
+    payload = (
+        f"3d_v3||{subject.strip().lower()}||{color_name.strip().lower()}||{primary_hex.strip().upper()}||"
+        f"{secondary_color_name.strip().lower()}||{secondary_hex.strip().upper()}||{model}||{quality}||{size}"
+    ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()

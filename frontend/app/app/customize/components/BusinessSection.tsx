@@ -10,12 +10,7 @@ import {
   deleteBrandLogo,
   deleteProfilePhoto,
   fetchBrandLogoBlobUrl,
-  fetchProfileCardPreviewBlobUrl,
-  fetchProfileCharacterBlobUrl,
   fetchProfilePhotoBlobUrl,
-  fetchProfileSceneBlobUrl,
-  generateProfileCharacter,
-  generateProfileScene,
   getBrandDetails,
   updateBrandDetails,
   updateProfilePhotoSettings,
@@ -99,24 +94,32 @@ export function BusinessSection({
   const [usePhotoInPosts, setUsePhotoInPosts] = React.useState<boolean | null>(null);
   const [photoMode, setPhotoMode] = React.useState<"real_cutout" | "character_avatar" | "ai_scene" | null>(null);
   const [characterConsent, setCharacterConsent] = React.useState<boolean | null>(null);
-  const [characterStyle, setCharacterStyle] = React.useState<"3d_avatar" | "flat_vector" | "comic">("3d_avatar");
-  const [characterPreviewUrl, setCharacterPreviewUrl] = React.useState<string | null>(null);
-  const [characterVersion, setCharacterVersion] = React.useState(0);
+  const [characterStyle, setCharacterStyle] = React.useState<"3d_avatar" | "flat_vector" | "comic" | null>(null);
   const [sceneConsent, setSceneConsent] = React.useState<boolean | null>(null);
-  const [sceneStyle, setSceneStyle] = React.useState<"laptop_desk" | "studio" | "stage_talk" | "outdoor">("laptop_desk");
-  const [scenePreviewUrl, setScenePreviewUrl] = React.useState<string | null>(null);
-  const [sceneVersion, setSceneVersion] = React.useState(0);
-  const [cardPreviewUrl, setCardPreviewUrl] = React.useState<string | null>(null);
-  const [isLoadingCardPreview, setIsLoadingCardPreview] = React.useState(false);
+  const [sceneStyle, setSceneStyle] = React.useState<"laptop_desk" | "studio" | "stage_talk" | "outdoor" | null>(null);
+  const [photoSaveError, setPhotoSaveError] = React.useState<string | null>(null);
   const queryClient = useQueryClient();
+
+  type PhotoSettingsPatch = Parameters<typeof updateProfilePhotoSettings>[0];
+  type PhotoSnapshot = {
+    photoConsent: boolean | null;
+    usePhotoInPosts: boolean | null;
+    photoMode: "real_cutout" | "character_avatar" | "ai_scene" | null;
+    characterConsent: boolean | null;
+    characterStyle: "3d_avatar" | "flat_vector" | "comic" | null;
+    sceneConsent: boolean | null;
+  };
+  const pendingPhotoPatchRef = React.useRef<PhotoSettingsPatch>({});
+  const photoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rollbackSnapshotRef = React.useRef<PhotoSnapshot | null>(null);
 
   const effectiveConsent = photoConsent ?? Boolean(brand?.profile_photo_consent_at);
   const effectiveUseInPosts = usePhotoInPosts ?? Boolean(brand?.use_profile_photo_in_posts);
   const effectivePhotoMode = photoMode ?? (brand?.profile_photo_mode || "ai_scene");
   const effectiveCharacterConsent = characterConsent ?? Boolean(brand?.profile_photo_character_consent_at);
-  const effectiveCharacterStyle = (brand?.profile_photo_character_style as "3d_avatar" | "flat_vector" | "comic" | null) || characterStyle;
+  const effectiveCharacterStyle = characterStyle ?? (brand?.profile_photo_character_style as "3d_avatar" | "flat_vector" | "comic" | null) ?? "3d_avatar";
   const effectiveSceneConsent = sceneConsent ?? Boolean(brand?.profile_photo_scene_consent_at);
-  const effectiveSceneStyle = (brand?.profile_photo_scene_style as "laptop_desk" | "studio" | "stage_talk" | "outdoor" | null) || sceneStyle;
+  const effectiveSceneStyle = sceneStyle ?? (brand?.profile_photo_scene_style as "laptop_desk" | "studio" | "stage_talk" | "outdoor" | null) ?? "laptop_desk";
 
   React.useEffect(() => {
     if (!brand) return;
@@ -220,137 +223,90 @@ export function BusinessSection({
     onError: (err: Error) => toast.error(err.message || "Failed to remove profile picture"),
   });
 
-  React.useEffect(() => {
-    let active = true;
-    let objUrl: string | null = null;
-    if (brand?.has_profile_character) {
-      void fetchProfileCharacterBlobUrl().then((u) => {
-        if (!active) {
-          if (u) URL.revokeObjectURL(u);
-          return;
-        }
-        objUrl = u;
-        setCharacterPreviewUrl(u);
-      });
-    } else {
-      setCharacterPreviewUrl(null);
-    }
-    return () => {
-      active = false;
-      if (objUrl) URL.revokeObjectURL(objUrl);
-    };
-  }, [brand?.has_profile_character, brand?.profile_photo_character_url, characterVersion]);
-
   const photoSettingsMutation = useMutation({
     mutationFn: updateProfilePhotoSettings,
-    onSuccess: (data, variables) => {
+    onSuccess: (data) => {
+      rollbackSnapshotRef.current = null;
+      setPhotoSaveError(null);
       setPhotoConsent(Boolean(data.profile_photo_consent_at));
       setUsePhotoInPosts(Boolean(data.use_profile_photo_in_posts));
-      setPhotoMode(data.profile_photo_mode || "real_cutout");
+      setPhotoMode(data.profile_photo_mode || "ai_scene");
       setCharacterConsent(Boolean(data.profile_photo_character_consent_at));
       setSceneConsent(Boolean(data.profile_photo_scene_consent_at));
-      queryClient.invalidateQueries({ queryKey: ["customization", "brand"] });
-      if (variables.character_consent_confirmed) {
-        toast.success("Character generation permission recorded");
-      } else if (variables.scene_consent_confirmed) {
-        toast.success("AI scene permission recorded");
-      } else if (variables.photo_mode) {
-        const label =
-          variables.photo_mode === "ai_scene"
-            ? "AI editorial scene mode selected"
-            : variables.photo_mode === "character_avatar"
-              ? "AI character mode selected"
-              : "Real photo cutout mode selected";
-        toast.success(label);
-      } else if (variables.consent_confirmed) {
-        toast.success("Photo permission recorded");
-      } else if (variables.use_in_posts) {
-        toast.success("Profile character enabled when a user is mentioned in your prompt");
-      } else if (variables.use_in_posts === false) {
-        toast.success("Profile picture disabled for post images");
+      if (data.profile_photo_character_style) {
+        setCharacterStyle(data.profile_photo_character_style as "3d_avatar" | "flat_vector" | "comic");
       }
+      queryClient.setQueryData(["customization", "brand"], data);
     },
-    onError: (err: Error) => toast.error(err.message || "Failed to update profile picture settings"),
-  });
-
-  const generateCharacterMutation = useMutation({
-    mutationFn: (style: "3d_avatar" | "flat_vector" | "comic") => generateProfileCharacter(style),
-    onSuccess: () => {
-      toast.success("Character generated");
-      setCharacterVersion((v) => v + 1);
-      queryClient.invalidateQueries({ queryKey: ["customization", "brand"] });
+    onError: (err: Error) => {
+      const snap = rollbackSnapshotRef.current;
+      if (snap) {
+        setPhotoConsent(snap.photoConsent);
+        setUsePhotoInPosts(snap.usePhotoInPosts);
+        setPhotoMode(snap.photoMode);
+        setCharacterConsent(snap.characterConsent);
+        setCharacterStyle(snap.characterStyle);
+        setSceneConsent(snap.sceneConsent);
+        rollbackSnapshotRef.current = null;
+      }
+      setPhotoSaveError(err.message || "Failed to save setting. Reverted to previous selection.");
     },
-    onError: (err: Error) => toast.error(err.message || "Failed to generate character"),
   });
 
   React.useEffect(() => {
-    let active = true;
-    let objUrl: string | null = null;
-    if (brand?.has_profile_scene) {
-      void fetchProfileSceneBlobUrl().then((u) => {
-        if (!active) { if (u) URL.revokeObjectURL(u); return; }
-        objUrl = u; setScenePreviewUrl(u);
-      });
-    } else {
-      setScenePreviewUrl(null);
-    }
-    return () => { active = false; if (objUrl) URL.revokeObjectURL(objUrl); };
-  }, [brand?.has_profile_scene, brand?.profile_photo_scene_url, sceneVersion]);
+    return () => {
+      if (photoSaveTimerRef.current) clearTimeout(photoSaveTimerRef.current);
+    };
+  }, []);
 
-  const generateSceneMutation = useMutation({
-    mutationFn: (style: "laptop_desk" | "studio" | "stage_talk" | "outdoor") => generateProfileScene(style),
-    onSuccess: () => {
-      toast.success("AI scene generated");
-      setSceneVersion((v) => v + 1);
-      queryClient.invalidateQueries({ queryKey: ["customization", "brand"] });
+  const schedulePhotoSettingsSave = React.useCallback(
+    (patch: PhotoSettingsPatch) => {
+      if (!rollbackSnapshotRef.current) {
+        rollbackSnapshotRef.current = {
+          photoConsent,
+          usePhotoInPosts,
+          photoMode,
+          characterConsent,
+          characterStyle,
+          sceneConsent,
+        };
+      }
+      setPhotoSaveError(null);
+      pendingPhotoPatchRef.current = { ...pendingPhotoPatchRef.current, ...patch };
+      if (photoSaveTimerRef.current) clearTimeout(photoSaveTimerRef.current);
+      photoSaveTimerRef.current = setTimeout(() => {
+        const batch = pendingPhotoPatchRef.current;
+        pendingPhotoPatchRef.current = {};
+        photoSaveTimerRef.current = null;
+        if (Object.keys(batch).length > 0) {
+          photoSettingsMutation.mutate(batch);
+        }
+      }, 300);
     },
-    onError: (err: Error) => toast.error(err.message || "Failed to generate AI scene"),
-  });
+    [photoConsent, usePhotoInPosts, photoMode, characterConsent, characterStyle, sceneConsent, photoSettingsMutation],
+  );
 
   const handleConsentChange = (checked: boolean) => {
     if (!checked) return;
-    photoSettingsMutation.mutate({ consent_confirmed: true });
-  };
-
-  React.useEffect(() => {
-    return () => {
-      if (cardPreviewUrl) URL.revokeObjectURL(cardPreviewUrl);
-    };
-  }, [cardPreviewUrl]);
-
-  const handleLoadCardPreview = async () => {
-    setIsLoadingCardPreview(true);
-    try {
-      const nextUrl = await fetchProfileCardPreviewBlobUrl();
-      if (!nextUrl) {
-        toast.error("Could not render sample poster preview.");
-        return;
-      }
-      setCardPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return nextUrl;
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load sample poster preview");
-    } finally {
-      setIsLoadingCardPreview(false);
-    }
+    setPhotoConsent(true);
+    schedulePhotoSettingsSave({ consent_confirmed: true });
   };
 
   const handleUsePhotoToggle = (checked: boolean) => {
-    if (checked && effectivePhotoMode === "character_avatar" && !effectiveCharacterConsent) {
-      toast.error("Confirm character-generation consent first.");
+    if (checked && effectivePhotoMode === "character_avatar" && (!effectiveConsent || !effectiveCharacterConsent)) {
+      toast.error("Confirm both photo and character-generation permissions first.");
       return;
     }
-    if (checked && effectivePhotoMode === "ai_scene" && !effectiveSceneConsent) {
-      toast.error("Confirm AI scene consent first.");
+    if (checked && effectivePhotoMode === "ai_scene" && (!effectiveConsent || !effectiveSceneConsent)) {
+      toast.error("Confirm both photo and AI scene permissions first.");
       return;
     }
     if (checked && effectivePhotoMode === "real_cutout" && !effectiveConsent) {
       toast.error("Confirm that you own this photo or have permission to use it first.");
       return;
     }
-    photoSettingsMutation.mutate({ use_in_posts: checked });
+    setUsePhotoInPosts(checked);
+    schedulePhotoSettingsSave({ use_in_posts: checked });
   };
 
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -569,36 +525,216 @@ export function BusinessSection({
             </div>
 
             {brand?.profile_photo_low_resolution && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-foreground">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+              <p className="flex items-center gap-1.5 text-xs text-amber-500">
+                <AlertTriangle className="size-3.5 shrink-0" />
                 <span>
                   This photo is {brand.profile_photo_short_side_px}px on its short side. For sharp
                   LinkedIn exports, use a photo at least {brand.profile_photo_min_short_side_px}px
                   on the short side.
                 </span>
-              </div>
+              </p>
             )}
 
             {brand?.has_profile_photo && (
-              <div className="mt-3 space-y-3 rounded-lg border border-border bg-card p-4">
-                <label className="flex items-start gap-2.5 text-sm">
-                  <Checkbox
-                    checked={effectiveConsent}
-                    disabled={effectiveConsent || photoSettingsMutation.isPending}
-                    onCheckedChange={(value) => handleConsentChange(value === true)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <span className="font-medium text-foreground">
-                      I own this photo or have permission to use it.
+              <div className="mt-3 divide-y divide-border rounded-lg border border-border bg-card p-4">
+                {photoSaveError && (
+                  <p className="pb-3 text-xs text-destructive" role="alert">
+                    {photoSaveError}
+                  </p>
+                )}
+
+                {/* 1. Photo ownership & permission checkbox */}
+                <div className="pb-4">
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <Checkbox
+                      checked={effectiveConsent}
+                      disabled={effectiveConsent}
+                      onCheckedChange={(value) => handleConsentChange(value === true)}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span className="text-sm font-medium leading-snug text-foreground">
+                      I own this photo or have permission to use it.{" "}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        Required before your photo can appear on a post. Only the photo you uploaded here is used.
+                      </span>
                     </span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      Required before your photo can appear on a post. Only the photo you uploaded
-                      here is used.
-                    </span>
-                  </span>
-                </label>
-                <div className="flex items-start justify-between gap-4">
+                  </label>
+                </div>
+
+                {/* 2. Photo mode segmented control */}
+                <div className="space-y-2.5 py-4">
+                  <p className="text-sm font-medium text-foreground">Photo mode</p>
+                  <div
+                    role="radiogroup"
+                    aria-label="Photo mode"
+                    className="inline-flex flex-wrap gap-1 rounded-md border border-border bg-muted/40 p-1"
+                  >
+                    {(
+                      [
+                        { value: "ai_scene", label: "AI scene (default)" },
+                        { value: "real_cutout", label: "Real photo cutout" },
+                        { value: "character_avatar", label: "AI character from my photo" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = effectivePhotoMode === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setPhotoMode(opt.value);
+                            schedulePhotoSettingsSave({ photo_mode: opt.value });
+                          }}
+                          className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                            active
+                              ? "bg-background text-foreground shadow-sm"
+                              : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Mode-specific options (no nested card) */}
+                {effectivePhotoMode === "character_avatar" && (
+                  <div
+                    key="character_avatar"
+                    className="space-y-4 py-4 animate-in fade-in duration-150 motion-reduce:animate-none"
+                  >
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium text-foreground">Character style</p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Character style"
+                        className="inline-flex flex-wrap gap-1 rounded-md border border-border bg-muted/40 p-1"
+                      >
+                        {(
+                          [
+                            { value: "3d_avatar", label: "3D avatar" },
+                            { value: "flat_vector", label: "Flat vector" },
+                            { value: "comic", label: "Comic / cartoon" },
+                          ] as const
+                        ).map((opt) => {
+                          const active = effectiveCharacterStyle === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => {
+                                setCharacterStyle(opt.value);
+                                schedulePhotoSettingsSave({ character_style: opt.value });
+                              }}
+                              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                                active
+                                  ? "bg-background text-foreground shadow-sm"
+                                  : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2.5">
+                      <Checkbox
+                        checked={effectiveCharacterConsent}
+                        disabled={effectiveCharacterConsent}
+                        onCheckedChange={(value) => {
+                          if (value === true) {
+                            setCharacterConsent(true);
+                            schedulePhotoSettingsSave({ character_consent_confirmed: true });
+                          }
+                        }}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block text-sm font-medium leading-snug text-foreground">
+                          I allow my photo to be sent to the image provider to generate a stylized character.
+                        </span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          Only your own uploaded photo is used. You can regenerate or switch back to real-photo mode.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {effectivePhotoMode === "ai_scene" && (
+                  <div
+                    key="ai_scene"
+                    className="space-y-4 py-4 animate-in fade-in duration-150 motion-reduce:animate-none"
+                  >
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium text-foreground">Scene style</p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Scene style"
+                        className="inline-flex flex-wrap gap-1 rounded-md border border-border bg-muted/40 p-1"
+                      >
+                        {(
+                          [
+                            { value: "laptop_desk", label: "Laptop / desk" },
+                            { value: "studio", label: "Studio" },
+                            { value: "stage_talk", label: "Stage / talk" },
+                            { value: "outdoor", label: "Outdoor" },
+                          ] as const
+                        ).map((opt) => {
+                          const active = effectiveSceneStyle === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => setSceneStyle(opt.value)}
+                              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                                active
+                                  ? "bg-background text-foreground shadow-sm"
+                                  : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2.5">
+                      <Checkbox
+                        checked={effectiveSceneConsent}
+                        disabled={effectiveSceneConsent}
+                        onCheckedChange={(value) => {
+                          if (value === true) {
+                            setSceneConsent(true);
+                            schedulePhotoSettingsSave({ scene_consent_confirmed: true });
+                          }
+                        }}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block text-sm font-medium leading-snug text-foreground">
+                          I allow my photo to be sent to the image provider to generate a stylized scene.
+                        </span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          Only your own uploaded photo is used. The result is AI-generated and labeled as such.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* 4. Profile character toggle row */}
+                <div className="flex items-center justify-between gap-4 pt-4">
                   <div>
                     <p className="text-sm font-medium text-foreground">
                       Use my profile character when a user is mentioned in the prompt
@@ -609,126 +745,14 @@ export function BusinessSection({
                   </div>
                   <Switch
                     checked={effectiveUseInPosts}
-                    disabled={(effectivePhotoMode === "real_cutout" && !effectiveConsent) || (effectivePhotoMode === "character_avatar" && !effectiveCharacterConsent) || (effectivePhotoMode === "ai_scene" && !effectiveSceneConsent) || photoSettingsMutation.isPending}
+                    disabled={
+                      (effectivePhotoMode === "real_cutout" && !effectiveConsent) ||
+                      (effectivePhotoMode === "character_avatar" && (!effectiveConsent || !effectiveCharacterConsent)) ||
+                      (effectivePhotoMode === "ai_scene" && (!effectiveConsent || !effectiveSceneConsent))
+                    }
                     onCheckedChange={handleUsePhotoToggle}
                     aria-label="Use profile picture in personal posts"
                   />
-                </div>
-
-                <div className="space-y-3 border-t border-border pt-3">
-                  <p className="text-sm font-medium text-foreground">Photo mode</p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" variant={effectivePhotoMode === "ai_scene" ? "default" : "outline"} onClick={() => photoSettingsMutation.mutate({ photo_mode: "ai_scene" })}>AI scene (default)</Button>
-                    <Button type="button" size="sm" variant={effectivePhotoMode === "real_cutout" ? "default" : "outline"} onClick={() => photoSettingsMutation.mutate({ photo_mode: "real_cutout" })}>Real photo cutout</Button>
-                    <Button type="button" size="sm" variant={effectivePhotoMode === "character_avatar" ? "default" : "outline"} onClick={() => photoSettingsMutation.mutate({ photo_mode: "character_avatar" })}>AI character from my photo</Button>
-                  </div>
-
-                  {effectivePhotoMode === "ai_scene" && (
-                    <div className="space-y-3 rounded-md border border-border/70 p-3">
-                      <label className="flex items-start gap-2.5 text-sm">
-                        <Checkbox checked={effectiveSceneConsent} disabled={effectiveSceneConsent || photoSettingsMutation.isPending} onCheckedChange={(value) => { if (value === true) photoSettingsMutation.mutate({ scene_consent_confirmed: true }); }} className="mt-0.5" />
-                        <span>
-                          <span className="font-medium text-foreground">I allow my photo to be sent to the image provider to generate a stylized scene.</span>
-                          <span className="mt-0.5 block text-xs text-muted-foreground">Only your own uploaded photo is used. The result is AI-generated and labeled as such.</span>
-                        </span>
-                      </label>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Select value={effectiveSceneStyle} onValueChange={(v) => setSceneStyle(v as "laptop_desk" | "studio" | "stage_talk" | "outdoor")}>
-                          <SelectTrigger className="w-52"><SelectValue placeholder="Scene style" /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="laptop_desk">Laptop / desk</SelectItem>
-                            <SelectItem value="studio">Studio</SelectItem>
-                            <SelectItem value="stage_talk">Stage / talk</SelectItem>
-                            <SelectItem value="outdoor">Outdoor</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <Button type="button" size="sm" variant="outline" disabled={!effectiveSceneConsent || generateSceneMutation.isPending} onClick={() => generateSceneMutation.mutate(effectiveSceneStyle)}>
-                          {generateSceneMutation.isPending ? "Generating..." : brand?.has_profile_scene ? "Regenerate scene" : "Generate scene"}
-                        </Button>
-                      </div>
-                      {brand?.has_profile_scene && scenePreviewUrl ? (
-                        <div className="space-y-2">
-                          <p className="text-xs text-muted-foreground">AI-generated scene (reused until you regenerate): <span className="font-medium">AI-generated</span></p>
-                          <img src={scenePreviewUrl} alt="AI scene preview" className="h-44 w-auto rounded-md border border-border object-cover" />
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">No AI scene generated yet. Generate one to use the editorial hero layout.</p>
-                      )}
-                    </div>
-                  )}
-
-                  {effectivePhotoMode === "character_avatar" && (
-                    <div className="space-y-3 rounded-md border border-border/70 p-3">
-                      <label className="flex items-start gap-2.5 text-sm">
-                        <Checkbox
-                          checked={effectiveCharacterConsent}
-                          disabled={effectiveCharacterConsent || photoSettingsMutation.isPending}
-                          onCheckedChange={(value) => { if (value === true) photoSettingsMutation.mutate({ character_consent_confirmed: true }); }}
-                          className="mt-0.5"
-                        />
-                        <span>
-                          <span className="font-medium text-foreground">I allow my photo to be sent to the image provider to generate a stylized character.</span>
-                          <span className="mt-0.5 block text-xs text-muted-foreground">Only your own uploaded photo is used. You can regenerate or switch back to real-photo mode.</span>
-                        </span>
-                      </label>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Select value={effectiveCharacterStyle} onValueChange={(v) => { const s = v as "3d_avatar" | "flat_vector" | "comic"; setCharacterStyle(s); photoSettingsMutation.mutate({ character_style: s }); }}>
-                          <SelectTrigger className="w-52"><SelectValue placeholder="Style" /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="3d_avatar">3D avatar</SelectItem>
-                            <SelectItem value="flat_vector">Flat vector illustration</SelectItem>
-                            <SelectItem value="comic">Comic/cartoon</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <Button type="button" size="sm" variant="outline" disabled={!effectiveCharacterConsent || generateCharacterMutation.isPending} onClick={() => generateCharacterMutation.mutate(effectiveCharacterStyle)}>
-                          {generateCharacterMutation.isPending ? "Generating..." : brand?.has_profile_character ? "Regenerate character" : "Generate character"}
-                        </Button>
-                      </div>
-
-                      {brand?.has_profile_character && characterPreviewUrl ? (
-                        <div className="space-y-2">
-                          <p className="text-xs text-muted-foreground">Generated character (reused for future posts until you regenerate):</p>
-                          <div className="inline-flex rounded-md border border-border bg-black/90 p-2">
-                            <img src={characterPreviewUrl} alt="Generated character preview" className="h-28 w-auto object-contain" />
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">No character generated yet. Generate one, then it will be reused when a prompt mentions you or a character.</p>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="space-y-2.5 border-t border-border/70 pt-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-medium text-foreground">Sample 4:5 character poster</p>
-                        <p className="text-xs text-muted-foreground">
-                          Preview how your active mode, colors, and brand lockup render on a LinkedIn poster ($0 local render).
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={isLoadingCardPreview}
-                        onClick={() => void handleLoadCardPreview()}
-                      >
-                        {isLoadingCardPreview ? "Rendering..." : cardPreviewUrl ? "Refresh poster preview" : "Preview sample poster"}
-                      </Button>
-                    </div>
-                    {cardPreviewUrl && (
-                      <div className="overflow-hidden rounded-lg border border-border bg-black/95 w-64 aspect-[4/5]">
-                        <img
-                          src={cardPreviewUrl}
-                          alt="Sample 4:5 character poster preview"
-                          width={256}
-                          height={320}
-                          className="h-full w-full object-cover"
-                        />
-                      </div>
-                    )}
-                  </div>
                 </div>
               </div>
             )}
