@@ -718,8 +718,9 @@ def _build_policy_items(
         return {"source_type": "default", "document_name": "Default", "evidence_quote": None}
 
     # Resolve length for selected post_type
-    lmin = policy.get("length_min", 850)
-    lmax = policy.get("length_max", 1200)
+    from app.services.customization.policy import DEFAULT_POST_LENGTH_MAX, DEFAULT_POST_LENGTH_MIN
+    lmin = policy.get("length_min", DEFAULT_POST_LENGTH_MIN)
+    lmax = policy.get("length_max", DEFAULT_POST_LENGTH_MAX)
     length_prov = "length_max"
     if post_type == "hot_take" and isinstance(policy.get("length_by_post_type"), dict) and "hot_take" in policy["length_by_post_type"]:
         ht = policy["length_by_post_type"]["hot_take"]

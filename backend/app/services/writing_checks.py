@@ -1,7 +1,7 @@
 """Deterministic code checks for the AutoPulse post writing flow.
 
 Enforces the definition-of-done hard rules in code before any LLM gate calls:
-- 120 to 200 words
+- 1000 to 1400 characters (aligned with shared policy defaults, ~155 to 270 words)
 - 1 to 2 short sentences per paragraph (never 3+)
 - First line (hook) under 12 words
 - Reading level Flesch-Kincaid grade <= 8.0
@@ -19,6 +19,10 @@ from app.agents.scanner import (
     get_banned_phrases,
     get_banned_words,
     get_jargon_terms,
+)
+from app.services.customization.policy import (
+    DEFAULT_POST_LENGTH_MAX,
+    DEFAULT_POST_LENGTH_MIN,
 )
 
 # Comprehensive jargon list per spec (plus any from ai_slop_patterns.yaml)
@@ -308,6 +312,7 @@ def run_post_code_checks(
             "failures": ["Post text is empty."],
             "failing_paragraph_indices": [],
             "metrics": {
+                "char_count": 0,
                 "word_count": 0,
                 "longest_paragraph_sentences": 0,
                 "reading_grade": 0.0,
@@ -316,12 +321,20 @@ def run_post_code_checks(
             },
         }
 
-    # 1. Word count: 120 to 200
+    # 1. Length: shared policy character bounds (default 1000-1400 chars) + aligned word count (155-270)
+    cc = len(clean)
+    lmin = int((policy or {}).get("length_min") or DEFAULT_POST_LENGTH_MIN)
+    lmax = int((policy or {}).get("length_max") or DEFAULT_POST_LENGTH_MAX)
+    if cc < lmin:
+        failures.append(f"Character count is {cc}, below minimum {lmin} characters.")
+    elif cc > lmax:
+        failures.append(f"Character count is {cc}, above maximum {lmax} characters.")
+
     wc = count_words(clean)
-    if wc < 120:
-        failures.append(f"Word count is {wc}, below minimum 120 words.")
-    elif wc > 200:
-        failures.append(f"Word count is {wc}, above maximum 200 words.")
+    if wc < 155:
+        failures.append(f"Word count is {wc}, below minimum 155 words.")
+    elif wc > 270:
+        failures.append(f"Word count is {wc}, above maximum 270 words.")
 
     # 2. Max 2 sentences per paragraph
     paras = split_paragraphs(clean)
@@ -427,6 +440,7 @@ def run_post_code_checks(
         "failures": failures,
         "failing_paragraph_indices": sorted(failing_paras),
         "metrics": {
+            "char_count": cc,
             "word_count": wc,
             "longest_paragraph_sentences": longest_para,
             "reading_grade": grade,

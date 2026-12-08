@@ -9,6 +9,8 @@ PLATFORM_MAX_CHARS = 2900
 PLATFORM_MIN_RANGE_SPAN = 150
 PLATFORM_MAX_FIRST_LINE = 210
 PLATFORM_MAX_HASHTAGS = 5
+DEFAULT_POST_LENGTH_MIN = 1000
+DEFAULT_POST_LENGTH_MAX = 1400
 
 
 class MachineConstraint(BaseModel):
@@ -36,8 +38,8 @@ class MachineConstraint(BaseModel):
 class EffectivePolicy(BaseModel):
     """Deterministic post constraints consumed by checks, evaluator, cleaner, and prompts."""
 
-    length_min: int = 850
-    length_max: int = 1200
+    length_min: int = DEFAULT_POST_LENGTH_MIN
+    length_max: int = DEFAULT_POST_LENGTH_MAX
     first_line_max: int = 140
     paragraphs_min: int = 3
     paragraphs_max: int = 6
