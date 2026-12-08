@@ -7,8 +7,6 @@ import { Menu, X } from "lucide-react";
 import {
   motion,
   AnimatePresence,
-  useScroll,
-  useMotionValueEvent,
 } from "motion/react";
 import { cn } from "@/lib/utils";
 import { useSessionStatus } from "@/app/(marketing)/components/use-session-status";
@@ -25,31 +23,13 @@ export const FloatingNav = ({
   }[];
   className?: string;
 }) => {
-  /* Track whether the navbar is currently visible while scrolling */
-  const { scrollYProgress } = useScroll();
-  const [visible, setVisible] = useState(true);
+  /* Keep the floating navbar sticky and visible on both initial load and scroll */
+  const visible = true;
 
   /* Track whether the mobile dropdown menu is open */
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pathname = usePathname();
   const { isLoaded, isSignedIn } = useSessionStatus();
-
-  /* Show the navbar at the top or when scrolling up, and hide it when scrolling down */
-  useMotionValueEvent(scrollYProgress, "change", (current) => {
-    if (typeof current === "number") {
-      const direction = current - scrollYProgress.getPrevious()!;
-
-      if (mobileMenuOpen || scrollYProgress.get() < 0.05) {
-        setVisible(true);
-      } else {
-        if (direction < 0) {
-          setVisible(true);
-        } else {
-          setVisible(false);
-        }
-      }
-    }
-  });
 
   /* Lock page scrolling while the mobile menu is open and close it on Escape or resize */
   useEffect(() => {
