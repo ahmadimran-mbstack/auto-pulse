@@ -9,7 +9,11 @@ import uuid
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from app.core.plans import compute_llm_cost_micro_usd, compute_search_cost_micro_usd
+from app.core.plans import (
+    compute_image_cost_micro_usd,
+    compute_llm_cost_micro_usd,
+    compute_search_cost_micro_usd,
+)
 from app.db.session import SessionLocal
 from app.models.usage import LLMCallLog
 
@@ -37,6 +41,8 @@ def usage_logging_context(
             "run_id": parsed_run_id,
             "user_id": user_id,
             "kind": kind,
+            "calls_detail": [],
+            "used_backup_model": False,
         }
     )
     try:
@@ -47,6 +53,17 @@ def usage_logging_context(
 
 def get_usage_context() -> Optional[Dict[str, Any]]:
     return _usage_context.get()
+
+
+def get_run_llm_telemetry() -> Dict[str, Any]:
+    """Return per-call detailed logs and backup-model flag for the active run context."""
+    ctx = _usage_context.get()
+    if not ctx:
+        return {"calls_detail": [], "used_backup_model": False}
+    return {
+        "calls_detail": list(ctx.get("calls_detail") or []),
+        "used_backup_model": bool(ctx.get("used_backup_model", False)),
+    }
 
 
 def extract_token_counts(raw_msg: Any) -> Tuple[int, int]:
@@ -111,11 +128,65 @@ def log_llm_call(model_id: str, raw_msg: Any) -> None:
     )
 
 
+def log_llm_call_detailed(
+    *,
+    run_id: Optional[str],
+    node: str,
+    provider: str,
+    model: str,
+    latency_ms: int,
+    input_tokens: int,
+    output_tokens: int,
+    status: str,
+    error_class: Optional[str] = None,
+    fallback_used: bool = False,
+) -> None:
+    """Log every LLM call (success or error) to llm_call_log and in-context telemetry."""
+    model_tag = f"{provider}:{model}"
+    cost = compute_llm_cost_micro_usd(model, input_tokens, output_tokens) if status == "ok" else 0
+    _write_log_row(
+        model=model_tag,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_micro_usd=cost,
+    )
+    ctx = _usage_context.get()
+    if ctx is not None:
+        details = ctx.setdefault("calls_detail", [])
+        details.append(
+            {
+                "run_id": str(run_id or ctx.get("run_id") or ""),
+                "node": node,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "status": status,
+                "error_class": error_class,
+                "fallback_used": fallback_used,
+            }
+        )
+        if fallback_used:
+            ctx["used_backup_model"] = True
+
+
 def log_search_call(provider: str = "tavily", depth: str = "basic") -> None:
     """Log one real search API attempt (including retries) with micro-USD cost."""
     cost = compute_search_cost_micro_usd()
     _write_log_row(
         model=f"{provider}:{depth}",
+        input_tokens=0,
+        output_tokens=0,
+        cost_micro_usd=cost,
+    )
+
+
+def log_image_call(model_id: str = "gpt-image-1") -> None:
+    """Log one AI image generation API call with micro-USD cost."""
+    cost = compute_image_cost_micro_usd(model_id)
+    _write_log_row(
+        model=f"image:{model_id}",
         input_tokens=0,
         output_tokens=0,
         cost_micro_usd=cost,
@@ -139,8 +210,9 @@ def aggregate_run_usage(db: Session, run_id: Optional[str]) -> Dict[str, int]:
         return zero
 
     is_search = LLMCallLog.model.like("tavily%") | LLMCallLog.model.like("exa%")
+    is_image = LLMCallLog.model.like("image:%")
     stmt = select(
-        func.coalesce(func.sum(case((is_search, 0), else_=1)), 0).label("llm_calls"),
+        func.coalesce(func.sum(case((is_search | is_image, 0), else_=1)), 0).label("llm_calls"),
         func.coalesce(func.sum(case((is_search, 1), else_=0)), 0).label("search_calls"),
         func.coalesce(func.sum(LLMCallLog.input_tokens), 0).label("tokens_in"),
         func.coalesce(func.sum(LLMCallLog.output_tokens), 0).label("tokens_out"),

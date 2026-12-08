@@ -108,6 +108,36 @@ def _enforce_docs_plan_gate(db: Session, user_id: str, incoming_tokens: int = 0)
             )
 
 
+@router.get("/demo-videos/{demo_id}", response_model=DownloadUrlResponse)
+def get_demo_video_url(
+    demo_id: str,
+    user: User = Depends(current_user),
+) -> DownloadUrlResponse:
+    storage_key = {
+        "playground": "demo-videos/playground.webm",
+        "customize": "demo-videos/customize.webm",
+    }.get(demo_id)
+    if storage_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "not_found", "message": "Demo video not found."},
+        )
+
+    expires_in = 3600
+    url = get_storage_backend().presigned_get(
+        storage_key, expires_in=expires_in, filename=f"{demo_id}.webm", inline=True
+    )
+    if url is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "demo_video_unavailable", "message": "Demo video playback is unavailable."},
+        )
+    return DownloadUrlResponse(
+        url=url,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=expires_in),
+    )
+
+
 @router.get("", response_model=CustomizationOverview)
 def get_customization_overview(
     user: User = Depends(require_customization_enabled),
@@ -903,3 +933,600 @@ def activate_customization_version(
     except Exception:
         pass
     return JSONResponse(content=_build_context_view(db, user.id))
+
+
+def _brand_kit_response(user_id: str, db: Session) -> Dict[str, Any]:
+    from app.services.image_gen.brand_kit import (
+        PROFILE_PHOTO_MIN_SHORT_SIDE_PX,
+        get_brand_kit,
+    )
+
+    kit = get_brand_kit(user_id, db=db)
+    has_logo = bool(kit.get("logo_thumb_key") or kit.get("logo_key"))
+    has_profile_photo = bool(kit.get("profile_photo_thumb_key") or kit.get("profile_photo_key"))
+    short_side = kit.get("profile_photo_short_side_px")
+    consent_at = kit.get("profile_photo_consent_at")
+    return {
+        "brand_name": kit["brand_name"],
+        "website_url": kit["website_url"],
+        "domain": kit["domain"],
+        "primary_color": kit["primary"] if kit["has_custom_colors"] else "",
+        "secondary_color": kit["secondary"] if kit["has_custom_colors"] else "",
+        "effective_primary": kit["primary"],
+        "effective_secondary": kit["secondary"],
+        "has_logo": has_logo,
+        "logo_url": "/customization/brand/logo" if has_logo else None,
+        "has_profile_photo": has_profile_photo,
+        "profile_photo_url": "/customization/brand/profile-photo" if has_profile_photo else None,
+        "profile_photo_short_side_px": short_side,
+        "profile_photo_low_resolution": bool(
+            has_profile_photo and short_side and short_side < PROFILE_PHOTO_MIN_SHORT_SIDE_PX
+        ),
+        "profile_photo_min_short_side_px": PROFILE_PHOTO_MIN_SHORT_SIDE_PX,
+        "profile_photo_consent_at": consent_at.isoformat() if consent_at else None,
+        "profile_photo_consent_version": kit.get("profile_photo_consent_version"),
+        "use_profile_photo_in_posts": bool(kit.get("use_profile_photo_in_posts")),
+        "profile_photo_mode": kit.get("profile_photo_mode") or "real_cutout",
+        "profile_photo_character_consent_at": kit.get("profile_photo_character_consent_at").isoformat() if kit.get("profile_photo_character_consent_at") else None,
+        "has_profile_character": bool(kit.get("profile_photo_character_key")),
+        "profile_photo_character_style": kit.get("profile_photo_character_style"),
+        "profile_photo_character_version": kit.get("profile_photo_character_version") or 0,
+        "profile_photo_character_url": "/customization/brand/profile-photo/character" if kit.get("profile_photo_character_key") else None,
+        "profile_photo_scene_consent_at": kit.get("profile_photo_scene_consent_at").isoformat() if kit.get("profile_photo_scene_consent_at") else None,
+        "has_profile_scene": bool(kit.get("profile_photo_scene_key")),
+        "profile_photo_scene_style": kit.get("profile_photo_scene_style"),
+        "profile_photo_scene_version": kit.get("profile_photo_scene_version") or 0,
+        "profile_photo_scene_url": "/customization/brand/profile-photo/scene" if kit.get("profile_photo_scene_key") else None,
+        "missing": kit["missing"],
+        "brand_warning": kit["brand_warning"],
+    }
+
+
+@router.get("/brand")
+def get_brand_details(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Dict[str, Any]:
+    return _brand_kit_response(user.id, db)
+
+
+@router.put("/brand")
+def update_brand_details(
+    payload: Dict[str, Any],
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import (
+        BrandValidationError,
+        validate_hex_or_raise,
+        validate_website_url_or_raise,
+    )
+
+    try:
+        primary_hex = validate_hex_or_raise(payload.get("primary_color"), "primary_color")
+        secondary_hex = validate_hex_or_raise(payload.get("secondary_color"), "secondary_color")
+        website_url = validate_website_url_or_raise(payload.get("website_url"))
+    except BrandValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_brand_details", "message": str(exc)},
+        ) from exc
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+
+    if "brand_name" in payload:
+        bn = str(payload.get("brand_name") or "").strip()
+        profile.brand_name = bn or None
+    if "primary_color" in payload:
+        profile.brand_primary_hex = primary_hex
+    if "secondary_color" in payload:
+        profile.brand_accent_hex = secondary_hex
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    if "website_url" in payload:
+        row = custom_repo.get_or_create_settings(db, user.id)
+        overrides = dict(row.overrides or {})
+        if website_url:
+            overrides["brand_website_url"] = website_url
+        else:
+            overrides.pop("brand_website_url", None)
+        row.overrides = overrides
+        row.updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    db.commit()
+    try:
+        from app.services.content_profile import invalidate_content_profile_cache
+
+        invalidate_content_profile_cache(user.id)
+    except Exception:
+        pass
+    return _brand_kit_response(user.id, db)
+
+
+@router.post("/brand/logo")
+async def upload_brand_logo(
+    file: UploadFile = File(...),
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import BrandValidationError, validate_and_process_logo
+
+    data = await file.read()
+    try:
+        orig_bytes, mime_type, ext, thumb_bytes = validate_and_process_logo(
+            data, filename=file.filename or ""
+        )
+    except BrandValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_logo", "message": str(exc)},
+        ) from exc
+
+    storage = get_storage_backend()
+    orig_key = f"brand_logos/{user.id}/original.{ext}"
+    thumb_key = f"brand_logos/{user.id}/thumb.png"
+    storage.put(orig_key, orig_bytes, content_type=mime_type)
+    storage.put(thumb_key, thumb_bytes, content_type="image/png")
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+    profile.brand_logo_key = orig_key
+    profile.brand_logo_thumb_key = thumb_key
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    return _brand_kit_response(user.id, db)
+
+
+@router.get("/brand/logo")
+def get_brand_logo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    key = (profile.brand_logo_thumb_key or profile.brand_logo_key) if profile else None
+    if not key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.")
+    storage = get_storage_backend()
+    try:
+        data = storage.get(key)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.") from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/brand/logo")
+def delete_brand_logo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile:
+        storage = get_storage_backend()
+        for k in (profile.brand_logo_key, profile.brand_logo_thumb_key):
+            if k:
+                try:
+                    storage.delete(k)
+                except Exception:
+                    pass
+        profile.brand_logo_key = None
+        profile.brand_logo_thumb_key = None
+        profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+        db.commit()
+    return _brand_kit_response(user.id, db)
+
+
+@router.post("/brand/profile-photo")
+async def upload_profile_photo(
+    file: UploadFile = File(...),
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import (
+        BrandValidationError,
+        validate_and_process_profile_photo,
+    )
+
+    data = await file.read()
+    try:
+        orig_bytes, mime_type, ext, thumb_bytes, source_short_side_px = validate_and_process_profile_photo(
+            data, filename=file.filename or ""
+        )
+    except BrandValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_profile_photo", "message": str(exc)},
+        ) from exc
+
+    storage = get_storage_backend()
+    orig_key = f"profile_photos/{user.id}/original.{ext}"
+    thumb_key = f"profile_photos/{user.id}/thumb.png"
+    storage.put(orig_key, orig_bytes, content_type=mime_type)
+    storage.put(thumb_key, thumb_bytes, content_type="image/png")
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+    profile.profile_photo_key = orig_key
+    profile.profile_photo_thumb_key = thumb_key
+    profile.profile_photo_short_side_px = source_short_side_px
+    # Reset derived AI scene/character keys so a newly uploaded photo never reuses an old likeness
+    profile.profile_photo_scene_key = None
+    profile.profile_photo_character_key = None
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    return _brand_kit_response(user.id, db)
+
+
+@router.put("/brand/profile-photo/settings")
+def update_profile_photo_settings(
+    payload: Dict[str, Any],
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Record consent and control whether the author photo is used in personal posts."""
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import PROFILE_PHOTO_CONSENT_VERSION
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "profile_photo_missing",
+                "message": "Upload a profile picture before enabling photo use.",
+            },
+        )
+
+    if payload.get("consent_confirmed") is True:
+        profile.profile_photo_consent_at = datetime.datetime.now(datetime.timezone.utc)
+        profile.profile_photo_consent_version = PROFILE_PHOTO_CONSENT_VERSION
+
+    if payload.get("character_consent_confirmed") is True:
+        if not (profile.profile_photo_key or profile.profile_photo_thumb_key):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "profile_photo_missing", "message": "Upload a profile picture before enabling character generation."},
+            )
+        profile.profile_photo_character_consent_at = datetime.datetime.now(datetime.timezone.utc)
+
+    if payload.get("scene_consent_confirmed") is True:
+        if not (profile.profile_photo_key or profile.profile_photo_thumb_key):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "profile_photo_missing", "message": "Upload a profile picture before enabling AI scene generation."},
+            )
+        profile.profile_photo_scene_consent_at = datetime.datetime.now(datetime.timezone.utc)
+
+    if "photo_mode" in payload:
+        mode = str(payload.get("photo_mode") or "real_cutout")
+        if mode not in ("real_cutout", "character_avatar", "ai_scene"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": "invalid_photo_mode", "message": "photo_mode must be ai_scene, real_cutout, or character_avatar."},
+            )
+        profile.profile_photo_mode = mode
+
+    if "character_style" in payload:
+        style = str(payload.get("character_style") or "").strip().lower()
+        if style and style not in ("3d_avatar", "flat_vector", "comic"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": "invalid_character_style", "message": "Style must be 3d_avatar, flat_vector, or comic."},
+            )
+        profile.profile_photo_character_style = style or None
+
+    if "use_in_posts" in payload:
+        use_in_posts = bool(payload.get("use_in_posts"))
+        if use_in_posts:
+            if not (profile.profile_photo_key or profile.profile_photo_thumb_key):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "profile_photo_missing",
+                        "message": "Upload a profile picture before enabling photo use.",
+                    },
+                )
+            active_mode = profile.profile_photo_mode or "real_cutout"
+            if active_mode == "character_avatar":
+                if not profile.profile_photo_character_consent_at:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"code": "character_consent_required", "message": "Confirm that you allow your photo to be sent to the image provider to generate a stylized character."},
+                    )
+            elif active_mode == "ai_scene":
+                if not profile.profile_photo_scene_consent_at:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"code": "scene_consent_required", "message": "Confirm that you allow your photo to be sent to the image provider to generate an AI scene."},
+                    )
+            elif not profile.profile_photo_consent_at:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": "photo_consent_required",
+                        "message": "Confirm that you own this photo or have permission to use it.",
+                    },
+                )
+        profile.use_profile_photo_in_posts = use_in_posts
+
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+
+    # Best-effort auto-prepare scene/character when user enables photo use and no derived asset exists yet
+    if profile.use_profile_photo_in_posts:
+        from app.services.image_gen.config import is_image_live
+
+        active_mode = profile.profile_photo_mode or "real_cutout"
+        if is_image_live():
+            try:
+                if active_mode == "ai_scene" and not profile.profile_photo_scene_key and profile.profile_photo_scene_consent_at:
+                    return generate_profile_scene_route({"style": profile.profile_photo_scene_style or "laptop_desk"}, user=user, db=db)
+                if active_mode == "character_avatar" and not profile.profile_photo_character_key and profile.profile_photo_character_consent_at:
+                    return generate_profile_character({"style": profile.profile_photo_character_style or "3d_avatar"}, user=user, db=db)
+            except Exception as auto_exc:
+                logger.warning(f"Best-effort auto-prepare skipped for user {user.id}: {auto_exc}")
+
+    return _brand_kit_response(user.id, db)
+
+
+@router.post("/brand/profile-photo/character/generate")
+def generate_profile_character(
+    payload: Dict[str, Any],
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Generate a stylized character avatar from the authenticated user's own profile photo."""
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import get_brand_kit
+    from app.services.image_gen.character_avatar import generate_character_avatar
+    from app.services.storage import get_storage_backend
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None or not (profile.profile_photo_key or profile.profile_photo_thumb_key):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "profile_photo_missing", "message": "Upload a profile picture before generating a character."},
+        )
+    if not profile.profile_photo_character_consent_at:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "character_consent_required", "message": "Confirm that you allow your photo to be sent to the image provider to generate a stylized character."},
+        )
+
+    style = str(payload.get("style") or profile.profile_photo_character_style or "3d_avatar").strip().lower()
+    kit = get_brand_kit(user.id, db=db)
+    photo_path = kit.get("profile_photo_path")
+    if not photo_path:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "profile_photo_missing", "message": "Profile photo could not be loaded."},
+        )
+
+    try:
+        result = generate_character_avatar(
+            user_id=user.id,
+            profile_photo_path=photo_path,
+            style=style,
+            db=db,
+        )
+    except Exception as exc:
+        logger.warning(f"Character avatar generation failed for user {user.id}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"code": "character_generation_failed", "message": "Could not generate the character right now. Your real photo can still be used."},
+        ) from exc
+
+    storage = get_storage_backend()
+    version = int(profile.profile_photo_character_version or 0) + 1
+    key = f"profile_photos/{user.id}/character_v{version}.png"
+    storage.put(key, result["png_bytes"], content_type="image/png")
+
+    old_key = profile.profile_photo_character_key
+    profile.profile_photo_character_key = key
+    profile.profile_photo_character_style = result["style"]
+    profile.profile_photo_character_version = version
+    profile.profile_photo_mode = "character_avatar"
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    if old_key and old_key != key:
+        try:
+            storage.delete(old_key)
+        except Exception:
+            pass
+
+    return _brand_kit_response(user.id, db)
+
+
+@router.post("/brand/profile-photo/scene/generate")
+def generate_profile_scene_route(
+    payload: Dict[str, Any],
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+    from app.services.image_gen.brand_kit import get_brand_kit
+    from app.services.image_gen.scene_avatar import generate_profile_scene
+    from app.services.storage import get_storage_backend
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile is None or not (profile.profile_photo_key or profile.profile_photo_thumb_key):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code":"profile_photo_missing","message":"Upload a profile picture before generating an AI scene."})
+    if not profile.profile_photo_scene_consent_at:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code":"scene_consent_required","message":"Confirm that you allow your photo to be sent to the image provider to generate a stylized scene."})
+    style = str(payload.get("style") or profile.profile_photo_scene_style or "laptop_desk").strip().lower()
+    kit = get_brand_kit(user.id, db=db)
+    photo_path = kit.get("profile_photo_path")
+    if not photo_path:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code":"profile_photo_missing","message":"Profile photo could not be loaded."})
+    try:
+        result = generate_profile_scene(user_id=user.id, profile_photo_path=photo_path, style=style, brand_primary=kit.get("primary") or "#1F4D3A", db=db)
+    except Exception as exc:
+        logger.warning(f"Scene generation failed for user {user.id}: {exc}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail={"code":"scene_generation_failed","message":"Could not generate the AI scene right now. Real photo/circle fallback will be used."}) from exc
+    storage = get_storage_backend()
+    version = int(profile.profile_photo_scene_version or 0) + 1
+    key = f"profile_photos/{user.id}/scene_{result['style']}_v{version}.png"
+    storage.put(key, result["png_bytes"], content_type="image/png")
+    old_key = profile.profile_photo_scene_key
+    profile.profile_photo_scene_key = key
+    profile.profile_photo_scene_style = result["style"]
+    profile.profile_photo_scene_version = version
+    profile.profile_photo_scene_face_box = result.get("face_box")
+    profile.profile_photo_mode = "ai_scene"
+    profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    db.commit()
+    if old_key and old_key != key:
+        try: storage.delete(old_key)
+        except Exception: pass
+    return _brand_kit_response(user.id, db)
+
+
+@router.get("/brand/profile-photo/scene")
+def get_profile_scene(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    from app.models.profile import Profile
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    key = profile.profile_photo_scene_key if profile else None
+    if not key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="AI scene not found.")
+    storage = get_storage_backend()
+    try:
+        data = storage.get(key)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="AI scene not found.") from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store", "X-AI-Generated":"true"})
+
+
+@router.get("/brand/profile-photo/character")
+def get_profile_character(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    key = profile.profile_photo_character_key if profile else None
+    if not key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character avatar not found.")
+    storage = get_storage_backend()
+    try:
+        data = storage.get(key)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character avatar not found.") from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/brand/profile-photo")
+def get_profile_photo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    key = (profile.profile_photo_thumb_key or profile.profile_photo_key) if profile else None
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found."
+        )
+    storage = get_storage_backend()
+    try:
+        data = storage.get(key)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found."
+        ) from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/brand/profile-photo/card-preview")
+def get_profile_card_preview(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_readonly_db),
+) -> Response:
+    """Render a local $0 sample 4:5 editorial character poster using the user's Customize assets."""
+    from app.services.image_gen.brand_kit import get_brand_kit
+    from app.services.image_gen.profile_card import render_profile_card
+
+    kit = get_brand_kit(user.id, db=db)
+    photo_source: Any = kit.get("profile_photo_path")
+    if not photo_source:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found.")
+
+    requested_mode = str(kit.get("profile_photo_mode") or "real_cutout")
+    mode_used = "real_cutout"
+    storage = get_storage_backend()
+    if requested_mode == "ai_scene" and kit.get("profile_photo_scene_key"):
+        try:
+            scene_bytes = storage.get(str(kit["profile_photo_scene_key"]))
+            if scene_bytes:
+                photo_source = scene_bytes
+                mode_used = "ai_scene"
+        except Exception:
+            pass
+    elif requested_mode == "character_avatar" and kit.get("profile_photo_character_key"):
+        try:
+            char_bytes = storage.get(str(kit["profile_photo_character_key"]))
+            if char_bytes:
+                photo_source = char_bytes
+                mode_used = "character_avatar"
+        except Exception:
+            pass
+
+    brand_subject = kit.get("brand_name") or "AI Workflows"
+    png_bytes = render_profile_card(
+        headline=f"Stop! Why you need to master {brand_subject}?",
+        brand_kit=kit,
+        photo_path=photo_source,
+        preset="linkedin_4x5",
+        photo_mode=mode_used,
+        feature_rows=[
+            "AI in E-commerce",
+            "AI in Digital Marketing",
+            "AI in Creative Design",
+            "AI Across Operations",
+        ],
+    )
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/brand/profile-photo")
+def delete_profile_photo(
+    user: User = Depends(require_customization_enabled),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.models.profile import Profile
+
+    profile = db.query(Profile).filter(Profile.user_id == user.id).first()
+    if profile:
+        storage = get_storage_backend()
+        for k in (profile.profile_photo_key, profile.profile_photo_thumb_key):
+            if k:
+                try:
+                    storage.delete(k)
+                except Exception:
+                    pass
+        profile.profile_photo_key = None
+        profile.profile_photo_thumb_key = None
+        profile.profile_photo_short_side_px = None
+        profile.profile_photo_consent_at = None
+        profile.profile_photo_consent_version = None
+        profile.use_profile_photo_in_posts = False
+        profile.updated_at = datetime.datetime.now(datetime.timezone.utc)
+        db.commit()
+    return _brand_kit_response(user.id, db)

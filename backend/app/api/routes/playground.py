@@ -51,51 +51,31 @@ def _save_playground_draft_post(
     if not caption:
         return None
 
-    chosen = final_state.get("chosen_topic") or {}
-    finder_out = final_state.get("finder_output") or {}
-    sources = final_state.get("sources") or finder_out.get("sources") or []
-    topic_title = (
-        chosen.get("title")
-        or finder_out.get("topic_title")
-        or draft_dict.get("image_headline")
-        or "Playground Draft"
-    )
+    from app.services.post_persistence import persist_generated_post
 
-    post = Post(
+    profile = db.query(Profile).filter(Profile.user_id == user_id).first()
+    post = persist_generated_post(
+        db,
         user_id=user_id,
         run_date=gen_run.run_date if gen_run else datetime.datetime.now(datetime.timezone.utc).date(),
-        status="draft",
+        final_state=final_state,
+        draft=draft_dict,
+        profile=profile,
+        run_id=str(gen_run.id) if gen_run else None,
         approval_source="playground",
-        publish_at=None,
-        topic_title=str(topic_title),
-        topic_label=final_state.get("topic_label") or finder_out.get("topic_label"),
-        topic_url=str(chosen.get("url") or ""),
-        key_facts=final_state.get("key_facts") or finder_out.get("key_facts"),
-        angle=final_state.get("angle") or finder_out.get("angle"),
-        hook_type=final_state.get("hook_type"),
-        hook_style=final_state.get("hook_style") or final_state.get("hook_type"),
-        post_format=final_state.get("post_format"),
-        ai_score=final_state.get("ai_score"),
-        needs_review=bool(final_state.get("needs_review", False)),
-        sources=sources if isinstance(sources, list) else [],
-        caption=caption,
-        hashtags=draft_dict.get("hashtags") if isinstance(draft_dict.get("hashtags"), list) else [],
-        image_spec=(
-            {"headline": draft_dict.get("image_headline") or ""}
-            if settings.AUTO_IMAGE_ENABLED and draft_dict.get("image_headline")
-            else ({"first_comment": draft_dict["first_comment"]} if draft_dict.get("first_comment") else {})
-        ),
-        llm_model=settings.LLM_MODEL,
-        prompt_version=PROMPT_VERSION,
+        commit=False,
     )
-    db.add(post)
-    db.flush()
     if gen_run:
         gen_run.post_id = post.id
     return post
 
 
-def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Optional[str] = None) -> None:
+def run_playground_pipeline_task(
+    run_id: uuid.UUID,
+    user_id: str,
+    topic_hint: Optional[str] = None,
+    generate_image: Optional[bool] = None,
+) -> None:
     """Background execution for an asynchronous playground run.
     Guarantees:
     - Atomically claims the queued run across generation_runs and playground_runs.
@@ -328,6 +308,12 @@ def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Op
                 gen_run.entry_point = "playground"
                 gen_run.current_step = "succeeded"
                 gen_run.current_node = "succeeded"
+                gen_run.error_code = None
+                gen_run.error_category = None
+                gen_run.error_detail = None
+                gen_run.error_reason = None
+                gen_run.real_error = None
+                gen_run.failed_stage = None
                 gen_run.finished_at = finished_now
                 if gen_run.started_at:
                     gen_run.duration = round((finished_now - gen_run.started_at).total_seconds(), 2)
@@ -345,6 +331,7 @@ def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Op
                 p_run.status = "succeeded"
                 p_run.current_step = "succeeded"
                 p_run.current_node = "succeeded"
+                p_run.error_reason = None
                 p_run.finished_at = finished_now
                 p_run.round = final_state.get("round", 0)
                 p_run.result = final_state.get("draft")
@@ -353,11 +340,24 @@ def run_playground_pipeline_task(run_id: uuid.UUID, user_id: str, topic_hint: Op
                 p_run.internal_trace = internal_trace_val
 
             # Save the generated post as a draft linked to this run
-            _save_playground_draft_post(db, gen_run, user_id, final_state.get("draft"), final_state)
+            post = _save_playground_draft_post(db, gen_run, user_id, final_state.get("draft"), final_state)
 
             db.commit()
             duration_val = gen_run.duration if gen_run else '?'
             logger.info(f"Manual playground run {run_id} completed successfully in {duration_val}s")
+
+            should_gen_image = (
+                settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT
+                if generate_image is None
+                else bool(generate_image)
+            )
+            if should_gen_image and post is not None:
+                from app.services.post_images import attach_image_to_post
+                attach_image_to_post(
+                    post,
+                    emitter=emitter,
+                    headline=(final_state.get("draft") or {}).get("image_headline"),
+                )
 
     except Exception as exc:
         import traceback
@@ -492,7 +492,14 @@ def create_playground_run(
 
     # Launch non-blocking background task
     topic_hint = payload.topic_hint if payload else None
-    background_tasks.add_task(run_playground_pipeline_task, new_run_id, user.id, topic_hint)
+    gen_image_flag = (
+        payload.generate_image
+        if (payload is not None and payload.generate_image is not None)
+        else settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT
+    )
+    background_tasks.add_task(
+        run_playground_pipeline_task, new_run_id, user.id, topic_hint, gen_image_flag
+    )
 
     return PlaygroundRunCreateResponse(run_id=new_run_id, status="queued")
 
@@ -615,6 +622,32 @@ def get_playground_run(
         run.result if isinstance(run.result, dict) and "post_text" in run.result else None
     )
 
+    gen_run = db.query(GenerationRun).filter(GenerationRun.id == run_id).first()
+    linked_post = (
+        db.query(Post).filter(Post.id == gen_run.post_id).first()
+        if (gen_run and gen_run.post_id)
+        else None
+    )
+    image_url = None
+    thumb_url = None
+    image_status = "none"
+    image_alt_text = None
+    brand_warning = None
+    if linked_post is not None:
+        from app.services.post_images import (
+            get_post_image_urls,
+            normalize_image_status,
+            reconcile_stale_image,
+        )
+        reconcile_stale_image(linked_post)
+        urls = get_post_image_urls(linked_post)
+        image_url = urls["image_url"]
+        thumb_url = urls["thumb_url"]
+        image_status = normalize_image_status(linked_post.image_status)
+        image_alt_text = linked_post.image_alt_text
+        if isinstance(linked_post.image_spec, dict):
+            brand_warning = linked_post.image_spec.get("brand_warning")
+
     return PlaygroundRunDetail(
         id=run.id,
         status=status_val,
@@ -640,7 +673,25 @@ def get_playground_run(
         started_at=run.started_at.isoformat() if run.started_at else None,
         finished_at=run.finished_at.isoformat() if run.finished_at else None,
         created_at=run.created_at.isoformat(),
+        post_id=linked_post.id if linked_post else None,
+        image_url=image_url,
+        thumb_url=thumb_url,
+        image_status=image_status,
+        image_alt_text=image_alt_text,
+        brand_warning=brand_warning,
     )
+
+
+@router.get("/image-config")
+def get_playground_image_config(
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    from app.services.post_images import get_median_image_generation_seconds
+    return {
+        "default_generate_image": settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT,
+        "median_image_seconds": get_median_image_generation_seconds(db),
+    }
 
 
 @router.get("/runs/{run_id}/events", response_model=RunEventsResponse)

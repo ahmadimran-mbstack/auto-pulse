@@ -2328,6 +2328,8 @@ def execute_pipeline(
                     detector_model=models_dict.get("detector") or models_dict.get("main"),
                     step_callback=step_callback,
                     event_emitter=event_emitter,
+                    run_id=run_id,
+                    search_tool=search_tool,
                 )
                 merged_state.update(flow_result)
                 last_node = str(flow_result.get("failed_stage") or flow_result.get("status") or "succeeded")
@@ -2370,6 +2372,412 @@ def execute_pipeline(
             logger.warning(f"Failed to aggregate llm_call_log for run {run_id}: {exc}")
 
     merged_state["last_node"] = last_node
+
+    # Post-gate image selection and generation; writing-flow rounds remain unchanged.
+    if (
+        merged_state.get("status") in (None, "succeeded", "completed")
+        and isinstance(merged_state.get("draft"), dict)
+        and (merged_state["draft"].get("post_text") or "").strip()
+    ):
+        import re as _re
+        from pathlib import Path as _Path
+        from app.services.format_selector import (
+            FormatDecisionResult,
+            decide_author_photo_mode,
+            decide_character_media_format,
+            decide_post_and_media_format,
+            inspect_character_intent,
+            load_user_feedback_stats,
+        )
+        from app.services.image_gen import generate_post_image
+        from app.services.image_gen.brand_kit import get_brand_kit
+        from app.services.image_gen.config import get_openai_api_key, is_image_live
+        from app.services.image_gen.content_extractor import (
+            classify_character_need,
+            describe_character_scene,
+        )
+        from app.services.image import store_generated_image, store_profile_card_image
+        from app.services.storage import get_storage_backend
+
+        img_post_id = str(run_id or uuid.uuid4())
+        safe_uid = _re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:48]
+        safe_pid = _re.sub(r"[^a-zA-Z0-9_-]", "_", img_post_id)[:48]
+        image_url: Optional[str] = None
+        image_status = "skipped"
+        image_cost_usd = 0.0
+        brand_warning: Optional[Dict[str, Any]] = None
+        generated_image: Optional[Dict[str, Any]] = None
+        image_fallback_reason: Optional[str] = None
+        post_text = str(merged_state["draft"].get("post_text") or "")
+        chosen = merged_state.get("chosen") or {}
+        topic_label = str(
+            merged_state.get("topic_label")
+            or merged_state.get("topic_title")
+            or chosen.get("title")
+            or ""
+        )
+        category = str(merged_state.get("post_type") or post_type or "")
+        prompt_signals = inspect_character_intent(topic_hint or "", post_text, category)
+        classifier_result: Optional[Dict[str, Any]] = None
+        classifier_failed = False
+
+        character_classification_available = bool(
+            getattr(settings, "ENABLE_IMAGES", True)
+            and settings.AUTO_IMAGE_ENABLED
+            and settings.AI_IMAGE_ENABLED
+            and is_image_live()
+            and get_openai_api_key()
+        )
+        if (
+            character_classification_available
+            and
+            prompt_signals["hard_intent"] is None
+            and prompt_signals["content_signal"] == "ambiguous"
+            and not prompt_signals["named_identity_reference"]
+        ):
+            try:
+                classifier_result = classify_character_need(
+                    user_prompt=topic_hint or "",
+                    post_text=post_text,
+                    category=category,
+                    run_id=run_id,
+                    text_model=models_dict.get("fast") or models_dict.get("main"),
+                )
+            except Exception as classifier_exc:
+                logger.warning(
+                    f"Character image classifier failed for run {run_id}: {type(classifier_exc).__name__}"
+                )
+                classifier_failed = True
+
+        feedback_stats: Optional[Dict[str, Any]] = None
+        try:
+            from app.db.session import SessionLocal
+
+            with SessionLocal() as decision_db:
+                feedback_stats = load_user_feedback_stats(decision_db, user_id)
+        except Exception as feedback_exc:
+            logger.warning(
+                f"Format feedback lookup failed for run {run_id}: {type(feedback_exc).__name__}"
+            )
+
+        selector_decision = decide_post_and_media_format(
+            user_id=user_id,
+            topic_label=topic_label,
+            angle=str(merged_state.get("angle") or ""),
+            key_facts=merged_state.get("key_facts"),
+            post_type=category or "technical_explainer",
+            finder_suggested_format=merged_state.get("finder_suggested_format"),
+            history=history,
+            auto_image_enabled=bool(settings.AUTO_IMAGE_ENABLED),
+            ai_image_enabled=bool(settings.AI_IMAGE_ENABLED),
+            openai_api_key_present=bool(get_openai_api_key()),
+            feedback_stats=feedback_stats,
+            is_manual=is_manual,
+        )
+        image_decision = decide_character_media_format(
+            user_prompt=topic_hint or "",
+            post_text=post_text,
+            category=category,
+            classifier_result=classifier_result,
+            classifier_failed=classifier_failed,
+            images_enabled=bool(getattr(settings, "ENABLE_IMAGES", True)),
+            auto_image_enabled=bool(settings.AUTO_IMAGE_ENABLED),
+            ai_image_enabled=bool(settings.AI_IMAGE_ENABLED and get_openai_api_key()),
+            image_live=is_image_live(),
+            history=history,
+        )
+        media_format = image_decision["media_format"]
+        format_decision = FormatDecisionResult(
+            post_format=selector_decision.post_format,
+            media_format=media_format,
+            candidate_scores=selector_decision.candidate_scores,
+            context_features={
+                **selector_decision.context_features,
+                "scored_media_format": selector_decision.media_format,
+                "image_intent": {
+                    **image_decision["signals"],
+                    "reason": image_decision["reason"],
+                    "confidence": image_decision["confidence"],
+                },
+            },
+            exploration_flag=False,
+            algorithm_version=selector_decision.algorithm_version,
+        )
+        merged_state["post_format"] = format_decision.post_format
+        merged_state["media_format"] = media_format
+        merged_state["format_decision"] = {
+            "post_format": format_decision.post_format,
+            "media_format": media_format,
+            "chosen_media_format_final": media_format,
+            "candidate_scores": format_decision.candidate_scores,
+            "context_features": format_decision.context_features,
+            "exploration_flag": format_decision.exploration_flag,
+            "algorithm_version": format_decision.algorithm_version,
+        }
+
+        # Author-photo mode: when the post is about the signed-in user and they
+        # enabled photo use with recorded consent, composite the real photo locally.
+        try:
+            profile_brand_kit = get_brand_kit(user_id)
+        except Exception as kit_exc:
+            logger.warning(
+                f"Brand kit lookup failed for profile photo decision on run {run_id}: {type(kit_exc).__name__}"
+            )
+            profile_brand_kit = {}
+
+        author_photo_decision = decide_author_photo_mode(
+            user_prompt=topic_hint or "",
+            post_text=post_text,
+            has_photo=bool(profile_brand_kit.get("profile_photo_path")),
+            use_photo_enabled=bool(profile_brand_kit.get("use_profile_photo_in_posts")),
+            consent_confirmed=bool(profile_brand_kit.get("profile_photo_consent_at")),
+        )
+        format_decision.context_features["author_photo"] = {
+            "mode": "none",
+            "reason": author_photo_decision["reason"],
+            "confidence": author_photo_decision["confidence"],
+            "signals": author_photo_decision["signals"],
+        }
+
+        photo_images_enabled = bool(getattr(settings, "ENABLE_IMAGES", True)) and bool(settings.AUTO_IMAGE_ENABLED)
+        if author_photo_decision.get("use_photo") and photo_images_enabled:
+            try:
+                from app.services.image_gen.profile_card import render_profile_card
+
+                raw_hook = ""
+                draft_for_headline = (merged_state.get("draft") or {}).get("post_text") or post_text or ""
+                for line in str(draft_for_headline).splitlines():
+                    line = line.strip().lstrip("#").strip()
+                    if line:
+                        raw_hook = line
+                        break
+                from app.services.image_gen.profile_card import sanitize_profile_headline
+                profile_headline = sanitize_profile_headline(
+                    str(chosen.get("title") or "").strip()
+                    or topic_label
+                    or raw_hook
+                    or "My story"
+                ) or sanitize_profile_headline(raw_hook) or "My story"
+
+                photo_source = profile_brand_kit["profile_photo_path"]
+                photo_source_bytes = _Path(str(photo_source)).read_bytes()
+                photo_mode_used = "real_cutout"
+                requested_mode = str(profile_brand_kit.get("profile_photo_mode") or "real_cutout")
+                character_key = profile_brand_kit.get("profile_photo_character_key")
+                scene_key = profile_brand_kit.get("profile_photo_scene_key")
+                if requested_mode == "ai_scene" and scene_key and profile_brand_kit.get("profile_photo_scene_consent_at"):
+                    try:
+                        scene_bytes = get_storage_backend().get(str(scene_key))
+                        if scene_bytes:
+                            photo_source = scene_bytes
+                            photo_source_bytes = scene_bytes
+                            photo_mode_used = "ai_scene"
+                    except Exception as scene_load_exc:
+                        logger.warning(f"Profile scene load failed for run {run_id}: {type(scene_load_exc).__name__}")
+                elif requested_mode == "character_avatar" and character_key:
+                    try:
+                        character_bytes = get_storage_backend().get(str(character_key))
+                        if character_bytes:
+                            photo_source = character_bytes
+                            photo_source_bytes = character_bytes
+                            photo_mode_used = "character_avatar"
+                    except Exception as char_load_exc:
+                        logger.warning(f"Character avatar load failed for run {run_id}: {type(char_load_exc).__name__}")
+
+                feature_rows = []
+                for kf in (merged_state.get("key_facts") or [])[:4]:
+                    val = (kf.get("fact") if isinstance(kf, dict) else str(kf)) or ""
+                    val = str(val).strip()
+                    if val:
+                        feature_rows.append(val[:28])
+
+                profile_png = render_profile_card(
+                    headline=profile_headline,
+                    brand_kit=profile_brand_kit,
+                    photo_path=photo_source,
+                    preset="linkedin_4x5",
+                    photo_mode=photo_mode_used,
+                    feature_rows=feature_rows,
+                )
+                generated_image = store_profile_card_image(
+                    png_bytes=profile_png,
+                    photo_bytes=photo_source_bytes,
+                    user_id=user_id,
+                    generation_id=img_post_id,
+                    brand_kit=profile_brand_kit,
+                    headline=profile_headline,
+                    preset="linkedin_4x5",
+                    alt_text=f"Profile card: {profile_headline}",
+                )
+                generated_image["photo_mode"] = photo_mode_used
+                if photo_mode_used == "character_avatar":
+                    generated_image["character_key"] = character_key
+                    generated_image["character_style"] = profile_brand_kit.get("profile_photo_character_style")
+                    generated_image["character_version"] = profile_brand_kit.get("profile_photo_character_version")
+                if photo_mode_used == "ai_scene":
+                    generated_image["scene_key"] = scene_key
+                    generated_image["scene_style"] = profile_brand_kit.get("profile_photo_scene_style")
+                    generated_image["scene_version"] = profile_brand_kit.get("profile_photo_scene_version")
+                    generated_image["face_box"] = profile_brand_kit.get("profile_photo_scene_face_box")
+                media_format = "branded_card"
+                image_status = "profile_card"
+                image_cost_usd = 0.0
+                brand_warning = profile_brand_kit.get("brand_warning")
+                storage = get_storage_backend()
+                image_url = storage.presigned_get(
+                    generated_image["storage_key"], expires_in=86400
+                ) or f"/posts/generated-image/{safe_uid}/{_Path(generated_image['storage_key']).name}"
+                image_decision["media_format"] = media_format
+                image_decision["reason"] = f"profile_photo:{author_photo_decision['reason']}"
+                format_decision.context_features["author_photo"]["mode"] = "profile_card"
+            except Exception as photo_exc:
+                logger.warning(
+                    f"[IMAGE GEN] Profile card failed for run {run_id}: {type(photo_exc).__name__}"
+                )
+                generated_image = None
+
+        if generated_image is None and media_format in ("ai_image", "branded_card"):
+            template = "character" if media_format == "ai_image" else "text_card"
+            character_description: Optional[str] = None
+            if template == "character":
+                character_description = describe_character_scene(
+                    post_text=post_text,
+                    headline=topic_label,
+                    category=category,
+                    user_direction=topic_hint or "",
+                    run_id=run_id,
+                    text_model=models_dict.get("fast") or models_dict.get("main"),
+                )
+            try:
+                img_res = run_call_with_timeout(
+                    generate_post_image,
+                    kwargs={
+                        "post_text": post_text,
+                        "user_id": user_id,
+                        "post_id": img_post_id,
+                        "template": template,
+                        "headline": topic_label,
+                        "character_description": character_description if template == "character" else None,
+                    },
+                    timeout_seconds=60.0,
+                )
+                image_status = str(img_res.get("status") or "failed")
+                image_cost_usd = float(img_res.get("cost_usd") or 0.0)
+                brand_warning = img_res.get("brand_warning")
+                img_path_str = img_res.get("image_path")
+                used_character_fallback = media_format == "ai_image" and (
+                    image_status != "ok" or bool(img_res.get("used_fallback_layout"))
+                )
+
+                if used_character_fallback:
+                    image_fallback_reason = str(
+                        img_res.get("failure_reason") or "character_generation_failed"
+                    )
+                    media_format = "branded_card"
+                    image_decision["media_format"] = media_format
+                    image_decision["reason"] = f"character_generation_fallback:{image_fallback_reason}"
+
+                if img_path_str and _Path(img_path_str).exists():
+                    generated_image = store_generated_image(
+                        image_path=img_path_str,
+                        user_id=user_id,
+                        generation_id=img_post_id,
+                        media_format=media_format,
+                        alt_text=str(img_res.get("alt_text") or f"Branded post card: {topic_label}"),
+                        character_description=(
+                            character_description if media_format == "ai_image" else None
+                        ),
+                    )
+                    storage = get_storage_backend()
+                    image_url = storage.presigned_get(
+                        generated_image["storage_key"], expires_in=86400
+                    ) or f"/posts/generated-image/{safe_uid}/{_Path(generated_image['storage_key']).name}"
+                elif media_format == "ai_image":
+                    raise RuntimeError("Character generation returned no image")
+                else:
+                    image_fallback_reason = "branded_card_generation_failed"
+                    media_format = "text_only"
+                    image_decision["media_format"] = media_format
+                    image_decision["reason"] = image_fallback_reason
+            except Exception as img_exc:
+                logger.warning(
+                    f"[IMAGE GEN] Post-gate image step failed for run {run_id}: {type(img_exc).__name__}"
+                )
+                image_fallback_reason = image_fallback_reason or "image_generation_failed"
+                image_status = "failed"
+                image_url = None
+                if media_format == "ai_image":
+                    media_format = "branded_card"
+                    image_decision["media_format"] = media_format
+                    image_decision["reason"] = "character_generation_fallback:image_generation_failed"
+                    try:
+                        card_res = run_call_with_timeout(
+                            generate_post_image,
+                            kwargs={
+                                "post_text": post_text,
+                                "user_id": user_id,
+                                "post_id": img_post_id,
+                                "template": "text_card",
+                                "headline": topic_label,
+                            },
+                            timeout_seconds=30.0,
+                        )
+                        card_path = card_res.get("image_path")
+                        if card_path and _Path(card_path).exists():
+                            generated_image = store_generated_image(
+                                image_path=card_path,
+                                user_id=user_id,
+                                generation_id=img_post_id,
+                                media_format="branded_card",
+                                alt_text=str(card_res.get("alt_text") or f"Branded post card: {topic_label}"),
+                            )
+                            image_status = str(card_res.get("status") or "fallback_layout")
+                            storage = get_storage_backend()
+                            image_url = storage.presigned_get(
+                                generated_image["storage_key"], expires_in=86400
+                            ) or f"/posts/generated-image/{safe_uid}/{_Path(generated_image['storage_key']).name}"
+                    except Exception as card_exc:
+                        logger.error(
+                            f"[IMAGE GEN] Branded-card fallback failed for run {run_id}: {type(card_exc).__name__}"
+                        )
+                        media_format = "text_only"
+                        image_decision["media_format"] = media_format
+                        image_decision["reason"] = "branded_card_generation_failed"
+                elif media_format == "branded_card":
+                    media_format = "text_only"
+                    image_decision["media_format"] = media_format
+                    image_decision["reason"] = "branded_card_generation_failed"
+                if not brand_warning:
+                    try:
+                        brand_warning = get_brand_kit(user_id).get("brand_warning")
+                    except Exception as brand_exc:
+                        logger.warning(
+                            f"Brand warning lookup failed for run {run_id}: {type(brand_exc).__name__}"
+                        )
+
+        format_decision.media_format = media_format
+        format_decision.context_features["image_intent"]["reason"] = image_decision["reason"]
+        merged_state["media_format"] = media_format
+        merged_state["format_decision"]["media_format"] = media_format
+        merged_state["format_decision"]["chosen_media_format_final"] = media_format
+        merged_state["format_decision"]["context_features"] = format_decision.context_features
+        merged_state["image_fallback_reason"] = image_fallback_reason
+        merged_state["generated_image"] = generated_image
+
+        merged_state["image_url"] = image_url
+        merged_state["image_status"] = image_status
+        merged_state["cost_usd"] = image_cost_usd
+        merged_state["brand_warning"] = brand_warning
+        updated_draft = dict(merged_state["draft"])
+        updated_draft["image_url"] = image_url
+        updated_draft["image_status"] = image_status
+        updated_draft["cost_usd"] = image_cost_usd
+        updated_draft["brand_warning"] = brand_warning
+        merged_state["draft"] = updated_draft
+        if isinstance(merged_state.get("best_draft"), dict):
+            merged_state["best_draft"] = dict(updated_draft)
+        if isinstance(merged_state.get("best_clean_draft"), dict):
+            merged_state["best_clean_draft"] = dict(updated_draft)
 
     # Record event write overhead into internal_trace if present
     if event_emitter is not None:

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.limiter import get_redis_client
 from app.models.admin import DeletedAccount
 from app.models.approval import Approval
+from app.models.feedback import FormatDecisionLog, PostFeedbackEvent
 from app.models.customization import (
     CustomizationDocument,
     CustomizationFact,
@@ -141,6 +142,8 @@ def delete_user_account(
         counts["run_events"] = db.query(RunEvent).filter(RunEvent.user_id == user_id).delete(synchronize_session=False)
         counts["playground_runs"] = db.query(PlaygroundRun).filter(PlaygroundRun.user_id == user_id).delete(synchronize_session=False)
         counts["generation_runs"] = db.query(GenerationRun).filter(GenerationRun.user_id == user_id).delete(synchronize_session=False)
+        counts["post_feedback_events"] = db.query(PostFeedbackEvent).filter(PostFeedbackEvent.user_id == user_id).delete(synchronize_session=False)
+        counts["format_decision_logs"] = db.query(FormatDecisionLog).filter(FormatDecisionLog.user_id == user_id).delete(synchronize_session=False)
         counts["posts"] = db.query(Post).filter(Post.user_id == user_id).delete(synchronize_session=False)
         counts["customization_jobs"] = db.query(CustomizationJob).filter(CustomizationJob.user_id == user_id).delete(synchronize_session=False)
         counts["customization_facts"] = db.query(CustomizationFact).filter(CustomizationFact.user_id == user_id).delete(synchronize_session=False)
@@ -183,9 +186,11 @@ def delete_user_account(
         pass
     try:
         from app.services.storage import get_storage_backend
-        get_storage_backend().delete_prefix(f"customization/{user_id}/")
+        storage = get_storage_backend()
+        storage.delete_prefix(f"customization/{user_id}/")
+        storage.delete_prefix(f"post_images/{user_id}/")
     except Exception as exc:
-        logger.warning(f"Best-effort customization storage cleanup failed for {user_id}: {exc}")
+        logger.warning(f"Best-effort storage cleanup failed for {user_id}: {exc}")
 
     # 5. Delete the Neon Auth user, sessions, accounts, and verification records
     auth_deleted = False

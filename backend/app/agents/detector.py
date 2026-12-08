@@ -256,23 +256,19 @@ def evaluate_post(
             "patterns_summary": _format_patterns_summary(),
         }
 
-        structured_model = model.with_structured_output(DetectorLLMOutput, include_raw=True)
-        chain = DETECTOR_PROMPT | structured_model
-
-        # Attempt up to 2 calls (1 initial + 1 retry on validation failure)
-        attempts = 0
+        from app.services.llm_client import call_llm_prompt
         parsed_output: Optional[DetectorLLMOutput] = None
-        last_error = None
-
-        while attempts < 2 and parsed_output is None:
-            attempts += 1
-            try:
-                res = chain.invoke(prompt_input)
-                parsed_output = res.get("parsed")
-                if parsed_output is None and res.get("parsing_error"):
-                    last_error = str(res.get("parsing_error"))
-            except Exception as exc:
-                last_error = str(exc)
+        try:
+            parsed_output = call_llm_prompt(
+                role="detector",
+                prompt=DETECTOR_PROMPT,
+                params=prompt_input,
+                schema=DetectorLLMOutput,
+                node="detector",
+                primary_client=model if hasattr(model, "invoke") else None,
+            )
+        except Exception as exc:
+            logger.warning(f"Detector LLM failed via call_llm: {exc}")
 
         if parsed_output is not None:
             llm_score = parsed_output.llm_score

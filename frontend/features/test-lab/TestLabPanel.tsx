@@ -213,6 +213,7 @@ export function TestLabPanel() {
 
   const [topicHint, setTopicHint] = React.useState("");
   const [dryRun, setDryRun] = React.useState(false);
+  const [generateImage, setGenerateImage] = React.useState(false);
   const [generateInput, setGenerateInput] = React.useState("");
   const [approveInput, setApproveInput] = React.useState("");
   const [uploadInput, setUploadInput] = React.useState("");
@@ -311,6 +312,7 @@ export function TestLabPanel() {
     createMutation.mutate({
       topic_hint: topicHint.trim() || undefined,
       dry_run: dryRun,
+      generate_image: generateImage,
       generate_at: genUtc.toISOString(),
       approve_at: appUtc.toISOString(),
       upload_at: uplUtc.toISOString(),
@@ -367,7 +369,7 @@ export function TestLabPanel() {
     {
       key: "approve",
       title: "2. Send for approval",
-      desc: "Dispatches the real Slack approval message.",
+      desc: "Dispatches the real Slack/Email approval message.",
       status: activeRun?.approve_status ?? "pending",
       scheduledIso: activeRun?.approve_at,
       startedIso: activeRun?.approve_started_at,
@@ -478,20 +480,39 @@ export function TestLabPanel() {
             />
           </div>
 
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
-            <Switch
-              id="test-lab-dry-run"
-              checked={activeRun ? activeRun.dry_run : dryRun}
-              onCheckedChange={setDryRun}
-              disabled={isRunActive}
-            />
-            <div className="space-y-0.5">
-              <Label htmlFor="test-lab-dry-run" className="text-sm font-medium cursor-pointer">
-                Dry run
-              </Label>
-              <p className="text-xs text-muted-foreground">
-                Skips LinkedIn publish at step 3
-              </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+              <Switch
+                id="test-lab-generate-image"
+                checked={activeRun ? Boolean(activeRun.generate_image) : generateImage}
+                onCheckedChange={setGenerateImage}
+                disabled={isRunActive}
+              />
+              <div className="space-y-0.5">
+                <Label htmlFor="test-lab-generate-image" className="text-sm font-medium cursor-pointer">
+                  Generate image
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Off by default (max 3 per batch)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+              <Switch
+                id="test-lab-dry-run"
+                checked={activeRun ? activeRun.dry_run : dryRun}
+                onCheckedChange={setDryRun}
+                disabled={isRunActive}
+              />
+              <div className="space-y-0.5">
+                <Label htmlFor="test-lab-dry-run" className="text-sm font-medium cursor-pointer">
+                  Dry run
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Skips LinkedIn publish at step 3
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -784,6 +805,14 @@ export function TestLabPanel() {
                   <p className="text-sm text-foreground whitespace-pre-wrap break-words leading-relaxed">
                     {activeRun.post_preview.caption}
                   </p>
+                  {activeRun.post_preview.image_url && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={activeRun.post_preview.image_url}
+                      alt={activeRun.post_preview.image_alt_text || activeRun.post_preview.topic_title}
+                      className="w-full max-w-[360px] rounded-md border border-border object-contain"
+                    />
+                  )}
                   {activeRun.post_preview.hashtags.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {activeRun.post_preview.hashtags.map((tag) => (

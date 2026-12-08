@@ -3,38 +3,34 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getProfile, saveStep1, ApiClientError } from "@/lib/api";
-import { onboardingStep1Schema } from "@/app/app/settings/settings-schemas";
+import { nicheDescriptionField, ROLE_MAX_LENGTH } from "@/app/app/settings/settings-schemas";
 import { OnboardingShell, OnboardingSkeleton } from "../components/OnboardingShell";
-import { TagInput } from "../components/TagInput";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { z } from "zod";
 
-// Step 1: Topics and niche definition for the user's LinkedIn profile
+const step1Schema = z.object({
+  role_title: z.string().trim().max(ROLE_MAX_LENGTH, `Use at most ${ROLE_MAX_LENGTH} characters.`).optional(),
+  niche_description: nicheDescriptionField,
+});
+
+// Step 1 of 2: Role and niche description for the user's LinkedIn profile
 export default function OnboardingTopicsPage() {
   const router = useRouter();
 
-  // Loading, saving, and error states
   const [loading, setLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  // Controlled form input states
   const [roleTitle, setRoleTitle] = useState("");
-  const [industry, setIndustry] = useState("");
   const [nicheDescription, setNicheDescription] = useState("");
-  const [audience, setAudience] = useState("");
-  const [topicsInclude, setTopicsInclude] = useState<string[]>([]);
-  const [topicsAvoid, setTopicsAvoid] = useState<string[]>([]);
 
-  // Input references for focusing fields that fail validation
   const nicheRef = useRef<HTMLTextAreaElement>(null);
   const roleTitleRef = useRef<HTMLInputElement>(null);
-  const industryRef = useRef<HTMLInputElement>(null);
-  const audienceRef = useRef<HTMLInputElement>(null);
 
-  // Loads any previously saved profile data so progress is never lost on refresh
+  // Loads previously saved profile data so refresh/Back keeps entered values
   useEffect(() => {
     let isMounted = true;
 
@@ -44,11 +40,7 @@ export default function OnboardingTopicsPage() {
         if (!isMounted) return;
 
         if (profile.role_title) setRoleTitle(profile.role_title);
-        if (profile.industry) setIndustry(profile.industry);
         if (profile.niche_description) setNicheDescription(profile.niche_description);
-        if (profile.audience) setAudience(profile.audience);
-        if (profile.topics_include) setTopicsInclude(profile.topics_include);
-        if (profile.topics_avoid) setTopicsAvoid(profile.topics_avoid);
       } catch (err: unknown) {
         if (!isMounted) return;
         const msg = err instanceof Error ? err.message : "Failed to load profile";
@@ -65,15 +57,10 @@ export default function OnboardingTopicsPage() {
     };
   }, []);
 
-  // Validates fields using the shared Zod schema used by both onboarding and settings
   const validateForm = (): Record<string, string> => {
-    const parsed = onboardingStep1Schema.safeParse({
+    const parsed = step1Schema.safeParse({
       role_title: roleTitle,
-      industry,
       niche_description: nicheDescription,
-      audience,
-      topics_include: topicsInclude,
-      topics_avoid: topicsAvoid,
     });
     if (parsed.success) return {};
     const errors: Record<string, string> = {};
@@ -86,22 +73,18 @@ export default function OnboardingTopicsPage() {
     return errors;
   };
 
-  // Focuses the first field that produced a validation error
   const focusFirstError = (errors: Record<string, string>) => {
     if (errors.role_title) {
       roleTitleRef.current?.focus();
-    } else if (errors.industry) {
-      industryRef.current?.focus();
     } else if (errors.niche_description) {
       nicheRef.current?.focus();
-    } else if (errors.audience) {
-      audienceRef.current?.focus();
     }
   };
 
-  // Handles form submission to save Step 1 on the server and move to Step 2
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
     setGeneralError(null);
     setFieldErrors({});
 
@@ -116,14 +99,9 @@ export default function OnboardingTopicsPage() {
     try {
       await saveStep1({
         role_title: roleTitle.trim() || null,
-        industry: industry.trim() || null,
         niche_description: nicheDescription.trim() || null,
-        audience: audience.trim() || null,
-        topics_include: topicsInclude,
-        topics_avoid: topicsAvoid,
       });
 
-      // Navigate to Step 2 upon successful save
       router.push("/onboarding/voice");
     } catch (err: unknown) {
       if (err instanceof ApiClientError) {
@@ -152,9 +130,10 @@ export default function OnboardingTopicsPage() {
       subtitle="Tell us about your work and the topics you want to explore on LinkedIn."
       onSubmit={handleSubmit}
       isSaving={isSaving}
+      saveButtonText="Save and continue"
       errorMessage={generalError}
     >
-      {/* Role or title input */}
+      {/* Role or title input (optional) */}
       <div className="space-y-1.5 text-left">
         <Label htmlFor="role_title">
           Role or title <span className="text-muted-foreground font-normal">(optional)</span>
@@ -173,29 +152,6 @@ export default function OnboardingTopicsPage() {
         {fieldErrors.role_title && (
           <p id="role_title-error" role="alert" className="text-caption text-destructive">
             {fieldErrors.role_title}
-          </p>
-        )}
-      </div>
-
-      {/* Industry input */}
-      <div className="space-y-1.5 text-left">
-        <Label htmlFor="industry">
-          Industry <span className="text-muted-foreground font-normal">(optional)</span>
-        </Label>
-        <Input
-          id="industry"
-          ref={industryRef}
-          type="text"
-          maxLength={80}
-          value={industry}
-          onChange={(e) => setIndustry(e.target.value)}
-          placeholder="For example, Enterprise SaaS, FinTech, or AI"
-          aria-describedby={fieldErrors.industry ? "industry-error" : undefined}
-          className={fieldErrors.industry ? "border-destructive" : ""}
-        />
-        {fieldErrors.industry && (
-          <p id="industry-error" role="alert" className="text-caption text-destructive">
-            {fieldErrors.industry}
           </p>
         )}
       </div>
@@ -235,71 +191,6 @@ export default function OnboardingTopicsPage() {
           </p>
         )}
       </div>
-
-      {/* Target audience input */}
-      <div className="space-y-1.5 text-left">
-        <Label htmlFor="audience">
-          Audience <span className="text-muted-foreground font-normal">(optional)</span>
-        </Label>
-        <p id="audience-hint" className="text-caption text-muted-foreground">
-          Who do you want to reach?
-        </p>
-        <Input
-          id="audience"
-          ref={audienceRef}
-          type="text"
-          maxLength={200}
-          value={audience}
-          onChange={(e) => setAudience(e.target.value)}
-          placeholder="For example, Senior software engineers, engineering managers, and technical founders"
-          aria-describedby={`audience-hint ${
-            fieldErrors.audience ? "audience-error" : ""
-          }`.trim()}
-          className={fieldErrors.audience ? "border-destructive" : ""}
-        />
-        {fieldErrors.audience && (
-          <p id="audience-error" role="alert" className="text-caption text-destructive">
-            {fieldErrors.audience}
-          </p>
-        )}
-      </div>
-
-      {/* Topics to cover tag list */}
-      <div className="space-y-1.5 text-left">
-        <Label htmlFor="topics_include">Topics to cover</Label>
-        <p className="text-caption text-muted-foreground">
-          Key concepts or themes to feature in your posts (up to 10).
-        </p>
-        <TagInput
-          tags={topicsInclude}
-          onChange={setTopicsInclude}
-          placeholder="Add topic (e.g. System Design) and press Enter"
-        />
-        {fieldErrors.topics_include && (
-          <p role="alert" className="text-caption text-destructive">
-            {fieldErrors.topics_include}
-          </p>
-        )}
-      </div>
-
-      {/* Topics to avoid tag list */}
-      <div className="space-y-1.5 text-left">
-        <Label htmlFor="topics_avoid">Topics to avoid</Label>
-        <p className="text-caption text-muted-foreground">
-          Subjects or buzzwords you prefer not to discuss (up to 10).
-        </p>
-        <TagInput
-          tags={topicsAvoid}
-          onChange={setTopicsAvoid}
-          placeholder="Add topic (e.g. Unverified Rumors) and press Enter"
-        />
-        {fieldErrors.topics_avoid && (
-          <p role="alert" className="text-caption text-destructive">
-            {fieldErrors.topics_avoid}
-          </p>
-        )}
-      </div>
     </OnboardingShell>
   );
 }
-

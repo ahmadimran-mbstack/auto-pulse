@@ -54,6 +54,43 @@ def test_feature_flag_off_returns_404(client, custom_env):
     assert res.status_code == 404
 
 
+def test_demo_video_urls_use_fixed_signed_keys_without_customization_gate(client, custom_env, monkeypatch):
+    from app.api.routes import customization
+
+    settings.CUSTOMIZATION_ENABLED = False
+    calls = []
+
+    class DemoStorage:
+        def presigned_get(self, key, expires_in, filename, inline):
+            calls.append((key, expires_in, filename, inline))
+            return f"https://storage.example/{key}?signed"
+
+    monkeypatch.setattr(customization, "get_storage_backend", lambda: DemoStorage())
+
+    for demo_id, expected_key in (
+        ("playground", "demo-videos/playground.webm"),
+        ("customize", "demo-videos/customize.webm"),
+    ):
+        response = client.get(f"/customization/demo-videos/{demo_id}")
+        assert response.status_code == 200
+        assert response.json()["url"] == f"https://storage.example/{expected_key}?signed"
+        assert calls[-1] == (expected_key, 3600, f"{demo_id}.webm", True)
+
+    assert client.get("/customization/demo-videos/other").status_code == 404
+
+
+def test_demo_video_url_requires_authentication(client, custom_env):
+    from fastapi import HTTPException
+    from app.core.auth import current_user
+
+    def reject_user():
+        raise HTTPException(status_code=401)
+
+    app.dependency_overrides[current_user] = reject_user
+    response = client.get("/customization/demo-videos/playground")
+    assert response.status_code == 401
+
+
 def test_upload_dedupe_idor_and_delete(client, custom_env):
     active_user, uid_a, uid_b = custom_env
 

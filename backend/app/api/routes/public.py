@@ -1,6 +1,8 @@
 import datetime
 import hashlib
+import logging
 import uuid
+from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -8,13 +10,28 @@ from app.db.session import get_db
 from app.models.approval import Approval
 from app.models.post import Post
 from app.models.profile import Profile
-from app.schemas.post import DecisionRequest, PublicApprovalDetail
+from app.schemas.post import (
+    DecisionRequest,
+    ParagraphItem,
+    PublicApprovalDetail,
+    PublicParagraphUpdateRequest,
+)
 from app.services.approval import decide_approval
-from app.services.image import build_image_etag, post_has_image, render_post_image, verify_signed_image_signature
+from app.services.image import (
+    build_image_etag,
+    post_has_image,
+    regenerate_approval_image,
+    render_post_image,
+    verify_signed_image_signature,
+)
+from app.services.paragraphs import apply_paragraph_edits, build_paragraph_items
+from app.services.post_images import post_has_real_image
+from app.services.storage import StorageError, get_storage_backend
 
 # DAY 6: rate limit these routes
 router = APIRouter(prefix="/public/approvals", tags=["public-approvals"])
 posts_public_router = APIRouter(prefix="/public/posts", tags=["public-posts"])
+logger = logging.getLogger(__name__)
 
 
 # Dependency to inject required security headers on public approval responses
@@ -66,6 +83,13 @@ def get_public_approval(
     display_name = profile.display_name if profile and profile.display_name else "Creator"
     tz_str = profile.timezone if profile and profile.timezone else "UTC"
 
+    base_caption = getattr(post, "original_caption", None) or post.caption
+    removed_indices = getattr(post, "removed_paragraph_indices", None) or []
+    paragraph_items = [
+        ParagraphItem(**item)
+        for item in build_paragraph_items(base_caption, removed_indices)
+    ]
+
     return PublicApprovalDetail(
         state=state_str,
         caption=post.caption,
@@ -76,7 +100,10 @@ def get_public_approval(
         timezone=tz_str,
         publish_at=post.publish_at.isoformat() if post.publish_at else None,
         expires_at=approval.expires_at.isoformat(),
-        has_image=post_has_image(post.image_spec),
+        has_image=post_has_real_image(post) or post_has_image(post.image_spec),
+        media_format=getattr(post, "media_format", None) or "text_only",
+        image_alt_text=(post.image_spec or {}).get("alt_text"),
+        paragraphs=paragraph_items,
     )
 
 
@@ -95,6 +122,17 @@ def get_public_approval_image(
         )
 
     _, post, _ = get_approval_and_post_by_token(db, token)
+    if post_has_real_image(post) and post.image_key:
+        try:
+            png_data = get_storage_backend().get(post.image_key)
+            return Response(
+                content=png_data,
+                media_type="image/png",
+                headers={"Cache-Control": "no-store"},
+            )
+        except StorageError:
+            pass
+
     if not post_has_image(post.image_spec):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -127,6 +165,135 @@ def get_public_approval_image(
     )
 
 
+# POST /public/approvals/{token}/regenerate: regenerate a pending character image
+@router.post("/{token}/regenerate", dependencies=[Depends(set_public_security_headers)])
+def post_public_approval_regenerate(
+    token: str,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    approval, post, token_hash = get_approval_and_post_by_token(db, token)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    if approval.decision is not None or post.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "already_decided", "message": "This post is no longer pending approval"},
+        )
+    if approval.expires_at <= now_utc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"code": "expired", "message": "The approval deadline has passed"},
+        )
+    if getattr(post, "media_format", None) != "ai_image":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "no_character_image", "message": "This post has no character image to regenerate"},
+        )
+
+    from app.core.limiter import is_rate_limited
+
+    if is_rate_limited(f"approval_regenerate:{token_hash[:16]}", max_requests=3, window_seconds=60):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": "rate_limited", "message": "Please wait before trying again"},
+        )
+
+    try:
+        result = regenerate_approval_image(post, db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "regeneration_limit", "message": str(exc)},
+        ) from exc
+    except Exception as exc:
+        logger.error("Approval image regeneration failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"code": "regeneration_failed", "message": "Could not regenerate the image"},
+        ) from exc
+
+    return {
+        "status": result["status"],
+        "media_format": result["media_format"],
+        "has_image": post_has_image(post.image_spec),
+        "image_alt_text": (post.image_spec or {}).get("alt_text"),
+    }
+
+
+# PATCH /public/approvals/{token}/paragraphs: remove or restore paragraphs while approval is pending
+@router.patch("/{token}/paragraphs", response_model=PublicApprovalDetail, dependencies=[Depends(set_public_security_headers)])
+def patch_public_approval_paragraphs(
+    token: str,
+    payload: PublicParagraphUpdateRequest,
+    db: Session = Depends(get_db),
+) -> PublicApprovalDetail:
+    approval, post, _ = get_approval_and_post_by_token(db, token)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+
+    if approval.decision is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "already_decided",
+                "message": "Post has already been decided",
+                "state": approval.decision,
+            },
+        )
+    if approval.expires_at <= now_utc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"code": "expired", "message": "Approval deadline has passed"},
+        )
+    if post.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "invalid_state", "message": "Post can no longer be edited"},
+        )
+
+    try:
+        edit_res = apply_paragraph_edits(
+            db,
+            post,
+            remove_index=payload.remove_index,
+            restore_index=payload.restore_index,
+            removed_indices=payload.removed_indices,
+            channel="email_link",
+        )
+        db.commit()
+        db.refresh(post)
+    except ValueError as val_err:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "invalid_paragraph_edit", "message": str(val_err)},
+        )
+
+    try:
+        from app.services.slack import refresh_slack_approval_message
+        refresh_slack_approval_message(db, post)
+    except Exception:
+        pass
+
+    profile = db.query(Profile).filter(Profile.user_id == post.user_id).first()
+    display_name = profile.display_name if profile and profile.display_name else "Creator"
+    tz_str = profile.timezone if profile and profile.timezone else "UTC"
+
+    return PublicApprovalDetail(
+        state="pending",
+        caption=post.caption,
+        hashtags=post.hashtags,
+        topic_title=post.topic_title,
+        topic_url=post.topic_url,
+        display_name=display_name,
+        timezone=tz_str,
+        publish_at=post.publish_at.isoformat() if post.publish_at else None,
+        expires_at=approval.expires_at.isoformat(),
+        has_image=post_has_image(post.image_spec),
+        media_format=getattr(post, "media_format", None) or "text_only",
+        image_alt_text=(post.image_spec or {}).get("alt_text"),
+        paragraphs=[ParagraphItem(**item) for item in edit_res["paragraphs"]],
+    )
+
+
 # POST /public/approvals/{token}/decision: records approved or rejected decision
 @router.post("/{token}/decision", dependencies=[Depends(set_public_security_headers)])
 def post_public_approval_decision(
@@ -135,6 +302,24 @@ def post_public_approval_decision(
     db: Session = Depends(get_db),
 ):
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if payload.removed_paragraph_indices is not None and payload.decision == "approved":
+        approval, post, _ = get_approval_and_post_by_token(db, token)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        if approval.decision is None and approval.expires_at > now_utc and post.status == "awaiting_approval":
+            try:
+                apply_paragraph_edits(
+                    db,
+                    post,
+                    removed_indices=payload.removed_paragraph_indices,
+                    channel="email_link",
+                )
+                db.commit()
+            except ValueError as val_err:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={"code": "invalid_paragraph_edit", "message": str(val_err)},
+                )
     return decide_approval(
         db=db,
         decision=payload.decision,

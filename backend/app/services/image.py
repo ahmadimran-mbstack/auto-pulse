@@ -1,7 +1,7 @@
 import io
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 import hashlib
@@ -17,7 +17,6 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 FONTS_DIR = BACKEND_DIR / "assets" / "fonts"
 DISPLAY_FONT_PATH = FONTS_DIR / "BricolageGrotesque-Bold.ttf"
 BODY_FONT_PATH = FONTS_DIR / "DMSans-Medium.ttf"
-
 # Load font bytes into memory once at startup to avoid repeated disk reads
 _DISPLAY_FONT_BYTES: bytes = b""
 _BODY_FONT_BYTES: bytes = b""
@@ -61,16 +60,21 @@ if _DISPLAY_FONT_BYTES and _BODY_FONT_BYTES:
 
 # Build a deterministic ETag from canonical JSON of image_spec and requested width
 def build_image_etag(image_spec: Dict[str, Any], width: int) -> str:
-    canonical_json = json.dumps(image_spec, sort_keys=True, separators=(",", ":"))
+    payload = image_spec or {}
+    canonical_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     spec_hash = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()[:16]
     return f'"{spec_hash}-{width}"'
 
 
 def post_has_image(image_spec: Any) -> bool:
-    """Return True when image_spec describes a renderable poster image."""
+    """Return True when image_spec describes a renderable image."""
     if not isinstance(image_spec, dict) or not image_spec:
         return False
-    return bool(image_spec.get("headline") or image_spec.get("template_version"))
+    return bool(
+        image_spec.get("storage_key")
+        or image_spec.get("headline")
+        or image_spec.get("template_version")
+    )
 
 
 def build_post_image_spec(
@@ -78,19 +82,217 @@ def build_post_image_spec(
     chosen: Dict[str, Any],
     profile: Any,
     auto_image_enabled: bool,
+    media_format: str = "text_only",
+    generated_image: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build Post.image_spec for either branded-image or text-only posts."""
     first_comment = draft.get("first_comment") or ""
-    if not auto_image_enabled:
+    if media_format not in ("branded_card", "ai_image"):
         return {"first_comment": first_comment} if first_comment else {}
+    if generated_image and generated_image.get("storage_key"):
+        return {**generated_image, "first_comment": first_comment}
+    if not auto_image_enabled or media_format == "ai_image":
+        return {"first_comment": first_comment} if first_comment else {}
+
+    def profile_value(name: str, default: Any) -> Any:
+        if isinstance(profile, dict):
+            return profile.get(name) or default
+        return getattr(profile, name, None) or default
+
     return {
         "headline": draft.get("image_headline", chosen.get("title", "")),
-        "brand_name": getattr(profile, "brand_name", None) or "AutoPulse",
-        "brand_primary_hex": getattr(profile, "brand_primary_hex", None) or "#0F172A",
-        "brand_accent_hex": getattr(profile, "brand_accent_hex", None) or "#38BDF8",
+        "brand_name": profile_value("brand_name", "AutoPulse"),
+        "brand_primary_hex": profile_value("brand_primary_hex", "#0F172A"),
+        "brand_accent_hex": profile_value("brand_accent_hex", "#38BDF8"),
         "template_version": "v1",
         "first_comment": first_comment,
     }
+
+
+def store_generated_image(
+    *,
+    image_path: str | Path,
+    user_id: str,
+    generation_id: str,
+    media_format: str,
+    alt_text: str,
+    unique_key: bool = False,
+    character_description: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist a generated PNG and return its safe Post.image_spec fields."""
+    import re
+
+    from app.services.storage import get_storage_backend
+
+    safe_user = re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:48]
+    safe_generation = re.sub(r"[^a-zA-Z0-9_-]", "_", str(generation_id))[:48]
+    version = f"_{uuid.uuid4().hex}" if unique_key else ""
+    storage_key = f"post_images/{safe_user}/{safe_generation}{version}.png"
+    get_storage_backend().put(storage_key, Path(image_path).read_bytes(), content_type="image/png")
+    image_spec = {
+        "kind": media_format,
+        "storage_key": storage_key,
+        "content_type": "image/png",
+        "alt_text": (alt_text or "LinkedIn post image").strip()[:300],
+        "generation_id": str(generation_id),
+    }
+    if media_format == "ai_image" and character_description:
+        image_spec["character_description"] = character_description[:220]
+    return image_spec
+
+
+def store_profile_card_image(
+    *,
+    png_bytes: bytes,
+    photo_bytes: bytes,
+    user_id: str,
+    generation_id: str,
+    brand_kit: Dict[str, Any],
+    headline: str,
+    preset: str,
+    alt_text: str,
+    photo_mode: Optional[str] = None,
+    feature_rows: Optional[List[str]] = None,
+    closing_line: str = "",
+    subline: str = "",
+) -> Dict[str, Any]:
+    """Persist a profile-card PNG plus a photo snapshot used for preset re-renders."""
+    import re
+
+    from app.services.storage import get_storage_backend
+
+    safe_user = re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:48]
+    safe_generation = re.sub(r"[^a-zA-Z0-9_-]", "_", str(generation_id))[:48]
+    storage = get_storage_backend()
+    storage_key = f"post_images/{safe_user}/{safe_generation}_profile_card.png"
+    snapshot_key = f"post_images/{safe_user}/{safe_generation}_profile_photo.png"
+    storage.put(storage_key, png_bytes, content_type="image/png")
+    storage.put(snapshot_key, photo_bytes, content_type="image/png")
+    resolved_mode = str(photo_mode or brand_kit.get("profile_photo_mode") or "real_cutout")
+    return {
+        "kind": "profile_card",
+        "storage_key": storage_key,
+        "content_type": "image/png",
+        "alt_text": (alt_text or "LinkedIn post image").strip()[:300],
+        "generation_id": str(generation_id),
+        "template_version": "profile_card_v2",
+        "profile_preset": preset,
+        "profile_photo_snapshot_key": snapshot_key,
+        "photo_mode": resolved_mode,
+        "headline": headline[:160],
+        "feature_rows": [str(r)[:40] for r in (feature_rows or [])[:4] if str(r).strip()],
+        "closing_line": (closing_line or "")[:120],
+        "subline": (subline or "")[:180],
+        "brand_name": brand_kit.get("brand_name") or "",
+        "brand_primary_hex": brand_kit.get("primary") or "#0F172A",
+        "brand_accent_hex": brand_kit.get("secondary") or "#38BDF8",
+        "domain": brand_kit.get("domain") or "",
+        "logo_thumb_key": brand_kit.get("logo_thumb_key"),
+        "logo_key": brand_kit.get("logo_key"),
+        "user_id": str(user_id),
+        "profile_photo_short_side_px": brand_kit.get("profile_photo_short_side_px"),
+    }
+
+
+def is_profile_card_spec(image_spec: Any) -> bool:
+    return isinstance(image_spec, dict) and image_spec.get("kind") == "profile_card"
+
+
+def render_profile_card_export(image_spec: Dict[str, Any], preset: str) -> bytes:
+    """Re-render a stored profile card for a supported LinkedIn export preset."""
+    from app.services.image_gen.profile_card import render_profile_card
+    from app.services.image_gen.brand_kit import _resolve_logo_local_path
+    from app.services.storage import get_storage_backend
+
+    if not is_profile_card_spec(image_spec):
+        raise ValueError("Post does not use a profile card image.")
+    snapshot_key = image_spec.get("profile_photo_snapshot_key")
+    if not snapshot_key:
+        raise ValueError("Profile photo snapshot is missing for this post.")
+    try:
+        photo_bytes = get_storage_backend().get(str(snapshot_key))
+    except Exception as exc:
+        raise ValueError("Profile photo snapshot could not be loaded.") from exc
+
+    user_id = str(image_spec.get("user_id") or "")
+    logo_path = _resolve_logo_local_path(
+        user_id,
+        image_spec.get("logo_thumb_key"),
+        image_spec.get("logo_key"),
+    )
+    brand_kit = {
+        "brand_name": image_spec.get("brand_name") or "",
+        "domain": image_spec.get("domain") or "",
+        "primary": image_spec.get("brand_primary_hex") or "#0F172A",
+        "secondary": image_spec.get("brand_accent_hex") or "#38BDF8",
+        "logo_path": logo_path,
+    }
+    return render_profile_card(
+        headline=str(image_spec.get("headline") or ""),
+        brand_kit=brand_kit,
+        photo_path=photo_bytes,
+        preset=preset,
+        photo_mode=str(image_spec.get("photo_mode") or "real_cutout"),
+        feature_rows=image_spec.get("feature_rows") if isinstance(image_spec.get("feature_rows"), list) else None,
+        closing_line=str(image_spec.get("closing_line") or ""),
+        subline=str(image_spec.get("subline") or ""),
+    )
+
+
+def regenerate_approval_image(post: Any, db: Any) -> Dict[str, Any]:
+    """Regenerate an awaiting approval character image and replace its stored image spec."""
+    if getattr(post, "media_format", None) != "ai_image":
+        raise ValueError("Only character images can be regenerated")
+
+    from app.services.image_gen import generate_post_image
+    from app.services.image_gen.brand_kit import get_brand_kit
+
+    current_spec = post.image_spec or {}
+    generation_id = str(current_spec.get("generation_id") or post.id)
+    stored_description = str(current_spec.get("character_description") or "").strip()
+    if stored_description:
+        character_description = stored_description
+    else:
+        from app.services.image_gen.content_extractor import describe_character_scene
+
+        character_description = describe_character_scene(
+            post_text=post.caption or "",
+            headline=post.topic_title or "",
+            category=str(getattr(post, "post_type", "") or ""),
+        )
+    result = generate_post_image(
+        post_text=post.caption or "",
+        user_id=str(post.user_id),
+        post_id=generation_id,
+        brand_details=get_brand_kit(str(post.user_id), db=db),
+        template="character",
+        headline=post.topic_title,
+        character_description=character_description,
+        db=db,
+        regenerate=True,
+    )
+    if result.get("failure_reason") == "max_regenerates_reached":
+        raise ValueError("The image has already been regenerated")
+    image_path = result.get("image_path")
+    if not image_path or not Path(image_path).is_file():
+        raise RuntimeError("Image regeneration did not produce an image")
+
+    media_format = "ai_image" if result.get("status") == "ok" else "branded_card"
+    new_spec = store_generated_image(
+        image_path=image_path,
+        user_id=str(post.user_id),
+        generation_id=generation_id,
+        media_format=media_format,
+        alt_text=str(result.get("alt_text") or f"Branded post card: {post.topic_title}"),
+        unique_key=True,
+        character_description=character_description if media_format == "ai_image" else None,
+    )
+    new_spec["first_comment"] = current_spec.get("first_comment", "")
+    post.image_spec = new_spec
+    post.media_format = media_format
+    db.commit()
+    db.refresh(post)
+    return {"media_format": media_format, "image_spec": new_spec, "status": result.get("status")}
 
 
 def generate_signed_image_url(post_id: uuid.UUID, expires_in_seconds: int = 7 * 86400) -> str:
@@ -111,6 +313,12 @@ def verify_signed_image_signature(post_id: uuid.UUID, exp: int, sig: str) -> boo
     msg = f"{post_id}:{exp}".encode("utf-8")
     expected_sig = hmac.new(key, msg, hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected_sig)
+
+
+def get_post_image_content_type(image_spec: Any) -> str:
+    """Return a supported stored-image content type; rendered legacy cards are PNG."""
+    content_type = image_spec.get("content_type") if isinstance(image_spec, dict) else None
+    return content_type if content_type in {"image/png", "image/jpeg"} else "image/png"
 
 
 # Helper to verify font assets exist before rendering
@@ -199,8 +407,20 @@ def wrap_text(text_to_wrap: str, font: ImageFont.FreeTypeFont, max_width: int, d
     return lines
 
 
-# Render branded square image from image_spec using preloaded fonts and optional width resizing
+# Render a stored generated image or the legacy branded-card specification.
 def render_post_image(image_spec: Dict[str, Any], width_target: int = 1200) -> bytes:
+    storage_key = (image_spec or {}).get("storage_key")
+    if storage_key:
+        from app.services.storage import get_storage_backend
+
+        img = Image.open(io.BytesIO(get_storage_backend().get(storage_key))).convert("RGB")
+        if width_target and img.width != width_target:
+            target_h = max(1, round(img.height * (width_target / img.width)))
+            img = img.resize((width_target, target_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
     ensure_fonts_exist()
 
     # 1200 x 1200 pixels base canvas

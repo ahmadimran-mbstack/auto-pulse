@@ -66,3 +66,7 @@ docs/customization-module.md
 .storage/
 backend/.storage/
 frontend/test-results/.last-run.json
+scripts/dev_test_rows.txt
+
+# Local image generation artifacts (runtime output)
+backend/generated_images/

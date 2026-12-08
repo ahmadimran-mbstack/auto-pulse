@@ -178,11 +178,13 @@ def test_full_writing_flow_happy_path_with_mocks():
         findings = []
 
     class FakeModel:
-        def with_structured_output(self, schema):
-            return lambda *args, **kwargs: responses.pop(0)
+        def invoke(self, *args, **kwargs):
+            item = responses.pop(0)
+            return item.model_dump_json()
 
     fake_model = FakeModel()
-    with patch("app.services.writing_flow.evaluate_post", return_value=FakeDet()):
+    with patch("app.services.writing_flow.evaluate_post", return_value=FakeDet()), \
+         patch("app.services.llm_client.log_llm_call_detailed"):
         res = run_writing_flow(
             user_id="u1",
             profile={"brand_name": "ai"},

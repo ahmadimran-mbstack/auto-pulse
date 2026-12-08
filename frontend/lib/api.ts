@@ -59,6 +59,13 @@ export class ApiClientError extends Error {
 // Clears the in-memory cached token on sign out or invalidation
 export function clearCachedToken(): void {
   tokenCache.clear();
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem("autopulse_session_hint");
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 // Lightweight connection/reconnecting indicator for transient auth or backend errors
@@ -503,10 +510,20 @@ export async function submitManualPayment(payload: {
   method: "easypaisa" | "jazzcash";
   transaction_id: string;
   expected_amount_usd_cents?: number;
+  screenshot: File;
 }): Promise<import("@/types/plans").BillingPaymentItem> {
+  const fd = new FormData();
+  fd.set("plan_id", payload.plan_id);
+  fd.set("billing_interval", payload.billing_interval);
+  fd.set("method", payload.method);
+  fd.set("transaction_id", payload.transaction_id.trim());
+  if (payload.expected_amount_usd_cents !== undefined) {
+    fd.set("expected_amount_usd_cents", String(payload.expected_amount_usd_cents));
+  }
+  fd.set("screenshot", payload.screenshot);
   return apiCall("/api/billing/payments", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: fd,
   });
 }
 
@@ -784,6 +801,44 @@ export async function generateDraft(replace: boolean = true): Promise<PostDetail
 }
 export const generateDraftNow = generateDraft;
 
+// Fetches the generated post image file as a raw Blob using fresh Bearer authentication
+export async function fetchPostImageFileBlob(
+  id: string,
+  isRetry: boolean = false
+): Promise<Blob> {
+  const token = await getFreshToken(isRetry);
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/image/file`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({
+      reason: "missing_token",
+      url,
+      status: 401,
+    });
+  }
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (response.status === 401 && !isRetry) {
+    return fetchPostImageFileBlob(id, true);
+  }
+
+  if (!response.ok) {
+    throw new ApiClientError(response.status, {
+      code: "image_error",
+      message: "Failed to load post image.",
+    });
+  }
+
+  return response.blob();
+}
+
 // Fetches the post branded image as a raw Blob using fresh Bearer authentication
 export async function fetchPostImageBlob(
   id: string,
@@ -840,6 +895,90 @@ export async function fetchPostImageBlob(
     });
   }
 
+  return await response.blob();
+}
+
+// Fetches a rendered profile-card preview for a LinkedIn export preset
+export async function fetchProfileCardPreview(
+  id: string,
+  preset: string,
+  isRetry: boolean = false
+): Promise<Blob> {
+  const token = await getFreshToken(isRetry);
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/preview.png?preset=${encodeURIComponent(preset)}`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({ reason: "missing_token", url, status: 401 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    setReconnecting(true);
+    throw new ApiClientError(503, {
+      code: "service_unavailable",
+      message: "We can't reach the server right now. Try again in a moment.",
+    });
+  }
+
+  if (response.status === 401) {
+    clearCachedToken();
+    if (!isRetry) return fetchProfileCardPreview(id, preset, true);
+    return handleUnauthorizedOrMissingToken({
+      reason: "backend_401",
+      url,
+      status: response.status,
+    });
+  }
+  if (!response.ok) {
+    const json = await response.json().catch(() => ({}));
+    throw new ApiClientError(response.status, {
+      code: json?.detail?.code || "preview_error",
+      message: json?.detail?.message || "Failed to load the LinkedIn preview.",
+    });
+  }
+  return await response.blob();
+}
+
+// Exports a profile card PNG after explicit photo-permission confirmation
+export async function exportProfileCard(id: string, preset: string): Promise<Blob> {
+  const token = await getFreshToken();
+  const baseApiUrl = env.apiUrl.replace(/\/+$/, "");
+  const url = `${baseApiUrl}/posts/${id}/export`;
+
+  if (!token) {
+    return handleUnauthorizedOrMissingToken({ reason: "missing_token", url, status: 401 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ preset, permission_confirmed: true }),
+    });
+  } catch {
+    setReconnecting(true);
+    throw new ApiClientError(503, {
+      code: "service_unavailable",
+      message: "We can't reach the server right now. Try again in a moment.",
+    });
+  }
+
+  if (!response.ok) {
+    const json = await response.json().catch(() => ({}));
+    throw new ApiClientError(response.status, {
+      code: json?.detail?.code || "export_error",
+      message: json?.detail?.message || "Failed to export the image.",
+    });
+  }
   return await response.blob();
 }
 
@@ -929,8 +1068,29 @@ export async function disconnectSlack(): Promise<import("@/types/connections").S
 // Writing Agents API Endpoints
 // ---------------------------------------------------------------------------
 
+export interface CreatePlaygroundRunInput {
+  topic_hint?: string;
+  generate_image?: boolean;
+}
+
+export async function getPlaygroundImageConfig(): Promise<{
+  default_generate_image: boolean;
+  median_image_seconds: number | null;
+}> {
+  return apiCall("/playground/image-config", {
+    method: "GET",
+    cache: "no-store",
+  });
+}
+
 // Enqueues an experimental playground run with writing agents (always uncached)
-export async function createPlaygroundRun(topicHint?: string): Promise<{ run_id: string; status?: string }> {
+export async function createPlaygroundRun(
+  input?: string | CreatePlaygroundRunInput
+): Promise<{ run_id: string; status?: string }> {
+  const bodyObj: CreatePlaygroundRunInput =
+    typeof input === "string"
+      ? { topic_hint: input }
+      : input || {};
   return apiCall<{ run_id: string; status?: string }>("/playground/runs", {
     method: "POST",
     cache: "no-store",
@@ -938,7 +1098,7 @@ export async function createPlaygroundRun(topicHint?: string): Promise<{ run_id:
       "Cache-Control": "no-cache, no-store",
       "Pragma": "no-cache",
     },
-    body: JSON.stringify(topicHint ? { topic_hint: topicHint } : {}),
+    body: JSON.stringify(bodyObj),
   });
 }
 

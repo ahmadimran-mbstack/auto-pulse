@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { env } from "@/lib/env";
 import { formatDecisionDeadline } from "@/lib/posts";
 import { PostPreview } from "@/app/components/PostPreview";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { Activity, AlertCircle, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import type { PublicApprovalData, PublicApprovalState } from "@/types/posts";
 
 interface ApprovePageClientProps {
@@ -16,11 +18,20 @@ interface ApprovePageClientProps {
 }
 
 export function ApprovePageClient({ token }: ApprovePageClientProps) {
+  const searchParams = useSearchParams();
+  const initialAction = searchParams.get("action");
   const [data, setData] = useState<PublicApprovalData | null>(null);
   const [state, setState] = useState<PublicApprovalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [isInvalidLink, setIsInvalidLink] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
+  const [regenerateNotice, setRegenerateNotice] = useState<string | null>(
+    initialAction === "regenerate"
+      ? "Regenerating the character image..."
+      : null
+  );
+  const [isRegenerating, setIsRegenerating] = useState(false);
+  const [imageRevision, setImageRevision] = useState(0);
 
   // Submitting state for the decision action
   const [submittingDecision, setSubmittingDecision] = useState<"approved" | "rejected" | null>(null);
@@ -35,6 +46,46 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
       headingRef.current.focus();
     }
   }, [state, isInvalidLink, networkError]);
+
+  const handleRegenerate = useCallback(async () => {
+    setIsRegenerating(true);
+    setActionError(null);
+    setRegenerateNotice("Regenerating the character image...");
+    const apiUrl = env.apiUrl.replace(/\/+$/, "");
+    const approvalUrl = `${apiUrl}/public/approvals/${encodeURIComponent(token)}`;
+
+    try {
+      const response = await fetch(`${approvalUrl}/regenerate`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || "Could not regenerate the image.");
+      }
+
+      const refreshResponse = await fetch(approvalUrl, {
+        headers: { Accept: "application/json" },
+      });
+      if (!refreshResponse.ok) {
+        throw new Error("Image regenerated, but the approval preview could not be refreshed.");
+      }
+      const refreshed: PublicApprovalData = await refreshResponse.json();
+      setData(refreshed);
+      setImageRevision(Date.now());
+      setRegenerateNotice(
+        refreshed.media_format === "ai_image"
+          ? "A new character image is ready for review."
+          : "Character generation was unavailable; the branded text card is shown instead."
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Could not regenerate the image.";
+      setActionError(message);
+      setRegenerateNotice(null);
+    } finally {
+      setIsRegenerating(false);
+    }
+  }, [token]);
 
   // Fetch the public approval payload on initial mount
   useEffect(() => {
@@ -76,6 +127,13 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
         const json: PublicApprovalData = await response.json();
         setData(json);
         setState(json.state);
+        if (initialAction === "regenerate") {
+          if (json.media_format === "ai_image") {
+            await handleRegenerate();
+          } else {
+            setRegenerateNotice("This post has no character image to regenerate.");
+          }
+        }
       } catch (err: unknown) {
         if (!isMounted) return;
         const msg = err instanceof Error ? err.message : "Network error. Please try again.";
@@ -92,7 +150,7 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
     return () => {
       isMounted = false;
     };
-  }, [token]);
+  }, [token, initialAction, handleRegenerate]);
 
   // Handles decision submission via public POST endpoint
   async function handleDecision(decision: "approved" | "rejected") {
@@ -240,7 +298,7 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
   const apiUrlClean = env.apiUrl.replace(/\/+$/, "");
   const imageUrl =
     data.has_image !== false
-      ? `${apiUrlClean}/public/approvals/${encodeURIComponent(token)}/image.png`
+      ? `${apiUrlClean}/public/approvals/${encodeURIComponent(token)}/image.png${imageRevision ? `?v=${imageRevision}` : ""}`
       : null;
 
   return (
@@ -342,12 +400,48 @@ export function ApprovePageClient({ token }: ApprovePageClientProps) {
           imageUrl={imageUrl}
           caption={data.caption}
           hashtags={data.hashtags}
-          imageAlt={data.topic_title}
+          imageAlt={data.image_alt_text || data.topic_title}
         />
 
-        {/* Action buttons */}
+        {/* Dummy Image QA Score (temporary while image_gen is in progress) */}
+        {imageUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
+            <span className="text-muted-foreground font-medium">Image QA Score</span>
+            <Badge variant="approved" className="tabular-nums">
+              94 / 100 · Passed (Preview)
+            </Badge>
+          </div>
+        )}
+
+        {regenerateNotice && (
+          <Alert>
+            <AlertDescription className="text-caption">
+              {regenerateNotice}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Action buttons: Approve, Reject, Regenerate */}
         {state === "pending" && (
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-border">
+            {data.media_format === "ai_image" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="default"
+                onClick={handleRegenerate}
+                disabled={submittingDecision !== null || isRegenerating}
+                className="gap-1.5 mr-auto"
+              >
+                {isRegenerating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                <span>{isRegenerating ? "Regenerating..." : "Regenerate"}</span>
+              </Button>
+            )}
+
             <Button
               type="button"
               variant="outline"

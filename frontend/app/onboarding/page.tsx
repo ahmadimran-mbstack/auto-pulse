@@ -10,13 +10,13 @@ import { OnboardingSkeleton } from "./components/OnboardingShell";
 import { ErrorState } from "@/components/app/ErrorState";
 import { Card } from "@/components/ui/card";
 
-// Mapping from numerical backend step to dedicated onboarding route path
+// Mapping from numerical backend step to dedicated onboarding route path (2-step flow)
 const STEP_ROUTES: Record<number, string> = {
   0: "/onboarding/topics",
   1: "/onboarding/voice",
-  2: "/onboarding/approvals",
-  3: "/onboarding/approvals",
-  4: "/onboarding/schedule",
+  2: "/onboarding/voice",
+  3: "/onboarding/voice",
+  4: "/onboarding/voice",
 };
 
 // Entry point for /onboarding that resumes at the user's next unfinished step

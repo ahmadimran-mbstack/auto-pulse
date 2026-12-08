@@ -93,6 +93,7 @@ export interface BillingPaymentItem {
   submitted_at: string | null;
   reviewed_at: string | null;
   reject_reason: string | null;
+  has_screenshot?: boolean;
   source?: string;
   note?: string | null;
   voided_at?: string | null;

@@ -103,9 +103,9 @@ function ResetPasswordForm() {
         );
       } else {
         setResendCooldown(60);
-        authToast.success("Code sent", {
+        authToast.success("Check your inbox", {
           id: "reset-password-code-sent",
-          description: `A fresh verification code was sent to ${cleanEmail}.`,
+          description: `If an account exists for ${cleanEmail}, we sent a code.`,
         });
       }
     } catch {

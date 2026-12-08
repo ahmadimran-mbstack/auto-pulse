@@ -16,6 +16,8 @@ import {
   QrCode,
   ShieldCheck,
   Smartphone,
+  Trash2,
+  Upload,
   Wallet,
 } from "lucide-react";
 
@@ -54,6 +56,12 @@ import { cn } from "@/lib/utils";
 import type { BillingPaymentItem, PaymentMethod } from "@/types/plans";
 
 const STEPS = ["Plan", "Payment method", "Pay", "Confirm"] as const;
+const MAX_SCREENSHOT_BYTES = 1 * 1024 * 1024;
+const ALLOWED_SCREENSHOT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function getRequiredTxDigits(method: PaymentMethod): number {
+  return method === "jazzcash" ? 12 : 10;
+}
 
 export function CheckoutClient() {
   const router = useRouter();
@@ -89,12 +97,28 @@ export function CheckoutClient() {
   const [method, setMethod] = React.useState<PaymentMethod>("easypaisa");
   const [transactionId, setTransactionId] = React.useState("");
   const [inlineError, setInlineError] = React.useState<string | null>(null);
+  const [screenshotFile, setScreenshotFile] = React.useState<File | null>(null);
+  const [screenshotError, setScreenshotError] = React.useState<string | null>(null);
+  const screenshotInputRef = React.useRef<HTMLInputElement>(null);
   const [formError, setFormError] = React.useState<{
     message: string;
     isPriceChanged?: boolean;
   } | null>(null);
   const [submittedPayment, setSubmittedPayment] = React.useState<BillingPaymentItem | null>(null);
   const [mobileSummaryOpen, setMobileSummaryOpen] = React.useState(false);
+
+  const screenshotPreviewUrl = React.useMemo(
+    () => (screenshotFile ? URL.createObjectURL(screenshotFile) : null),
+    [screenshotFile]
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (screenshotPreviewUrl) {
+        URL.revokeObjectURL(screenshotPreviewUrl);
+      }
+    };
+  }, [screenshotPreviewUrl]);
 
   const statusQuery = useQuery({
     queryKey: ["billing-status"],
@@ -111,17 +135,23 @@ export function CheckoutClient() {
   });
 
   const submitMutation = useMutation({
-    mutationFn: () =>
-      submitManualPayment({
+    mutationFn: () => {
+      if (!screenshotFile) {
+        throw new Error("Payment screenshot is required.");
+      }
+      return submitManualPayment({
         plan_id: planId,
         billing_interval: interval,
         method: method as "easypaisa" | "jazzcash",
-        transaction_id: transactionId,
+        transaction_id: transactionId.trim(),
         expected_amount_usd_cents: checkoutQuery.data?.amount_usd_cents,
-      }),
+        screenshot: screenshotFile,
+      });
+    },
     onSuccess: (data) => {
       setFormError(null);
       setInlineError(null);
+      setScreenshotError(null);
       setSubmittedPayment(data);
       qc.invalidateQueries({ queryKey: ["billing-status"] });
     },
@@ -141,6 +171,22 @@ export function CheckoutClient() {
           setFormError({ message: err.message });
           return;
         }
+        if (err.status === 409 && err.code === "duplicate_transaction_id") {
+          setInlineError(err.message);
+          return;
+        }
+        if (err.code === "invalid_transaction_id") {
+          setInlineError(err.message);
+          return;
+        }
+        if (
+          err.code === "invalid_screenshot" ||
+          err.code === "screenshot_too_large" ||
+          err.code === "missing_screenshot"
+        ) {
+          setScreenshotError(err.message);
+          return;
+        }
         setFormError({ message: err.message });
       } else {
         setFormError({
@@ -158,20 +204,67 @@ export function CheckoutClient() {
     router.replace(`/app/checkout?${params.toString()}`, { scroll: false });
   };
 
+  const handleScreenshotChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    setScreenshotError(null);
+    setFormError(null);
+    if (!file) return;
+
+    if (!ALLOWED_SCREENSHOT_TYPES.has(file.type)) {
+      setScreenshotError("Only JPG, PNG, or WEBP images are allowed.");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      setScreenshotError("Payment screenshot must be 1 MB or smaller.");
+      e.target.value = "";
+      return;
+    }
+    setScreenshotFile(file);
+  };
+
+  const handleRemoveScreenshot = () => {
+    setScreenshotFile(null);
+    setScreenshotError(null);
+    if (screenshotInputRef.current) {
+      screenshotInputRef.current.value = "";
+    }
+  };
+
+  const requiredTxDigits = getRequiredTxDigits(method);
+  const methodLabel = method === "jazzcash" ? "JazzCash" : "Easypaisa";
+
+  const handleMethodChange = (nextMethod: PaymentMethod) => {
+    setMethod(nextMethod);
+    const nextMax = getRequiredTxDigits(nextMethod);
+    setTransactionId((prev) => prev.replace(/\D/g, "").slice(0, nextMax));
+    setInlineError(null);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setInlineError(null);
+    setScreenshotError(null);
     setFormError(null);
-    const trimmed = transactionId.trim();
-    if (trimmed.length < 6 || trimmed.length > 30 || !/^[a-zA-Z0-9]+$/.test(trimmed)) {
-      setInlineError("Transaction ID must be 6 to 30 letters and numbers (no spaces or symbols).");
+
+    const cleaned = transactionId.replace(/\D/g, "");
+    if (cleaned.length !== requiredTxDigits) {
+      setInlineError(`Transaction ID for ${methodLabel} must be ${requiredTxDigits} digits.`);
+      return;
+    }
+    if (!screenshotFile) {
+      setScreenshotError("Payment screenshot is required.");
       return;
     }
     submitMutation.mutate();
   };
 
+  const cleanedTxId = transactionId.replace(/\D/g, "");
+  const isTxIdValid = cleanedTxId.length === requiredTxDigits;
+  const canSubmit = isTxIdValid && Boolean(screenshotFile) && !submitMutation.isPending;
+
   const activePending = submittedPayment || statusQuery.data?.pending_payment || null;
-  const activeStep = activePending ? 3 : transactionId.trim().length >= 6 ? 2 : 1;
+  const activeStep = activePending ? 3 : isTxIdValid ? 2 : 1;
 
   if (statusQuery.isLoading || checkoutQuery.isLoading) {
     return (
@@ -563,7 +656,7 @@ export function CheckoutClient() {
                       type="button"
                       role="radio"
                       aria-checked={method === "easypaisa"}
-                      onClick={() => setMethod("easypaisa")}
+                      onClick={() => handleMethodChange("easypaisa")}
                       className={cn(
                         "flex items-center justify-between gap-3 rounded-lg border p-4 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         method === "easypaisa"
@@ -591,7 +684,7 @@ export function CheckoutClient() {
                       type="button"
                       role="radio"
                       aria-checked={method === "jazzcash"}
-                      onClick={() => setMethod("jazzcash")}
+                      onClick={() => handleMethodChange("jazzcash")}
                       className={cn(
                         "flex items-center justify-between gap-3 rounded-lg border p-4 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         method === "jazzcash"
@@ -695,12 +788,12 @@ export function CheckoutClient() {
                 </CardContent>
               </Card>
 
-              {/* Step 4: Transaction ID Form */}
+              {/* Step 4: Transaction ID & Screenshot Form */}
               <Card className="rounded-lg border-border bg-card shadow-xs">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base font-semibold">4. Enter transaction ID</CardTitle>
                   <CardDescription>
-                    Paste the alphanumeric reference ID shown on your payment receipt.
+                    Enter the {requiredTxDigits}-digit {methodLabel} transaction ID and upload your payment receipt screenshot.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -709,20 +802,110 @@ export function CheckoutClient() {
                       <Label htmlFor="tx-id">Transaction ID</Label>
                       <Input
                         id="tx-id"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={requiredTxDigits}
                         value={transactionId}
                         onChange={(e) => {
-                          setTransactionId(e.target.value);
+                          const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, requiredTxDigits);
+                          setTransactionId(digitsOnly);
                           if (inlineError) setInlineError(null);
                         }}
-                        placeholder="e.g. TX123456789"
+                        placeholder={method === "jazzcash" ? "e.g. 123456789012" : "e.g. 1234567890"}
                         className="font-mono"
                         disabled={submitMutation.isPending}
                       />
                       <p className="text-[11px] text-muted-foreground">
-                        6 to 30 letters and numbers only.
+                        {requiredTxDigits} digits only for {methodLabel} (no letters or spaces).
                       </p>
                       {inlineError && (
-                        <p className="text-xs text-destructive font-medium">{inlineError}</p>
+                        <p role="alert" className="text-xs text-destructive font-medium">
+                          {inlineError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="payment-screenshot">
+                        Payment screenshot <span className="text-destructive">*</span>
+                      </Label>
+                      <input
+                        ref={screenshotInputRef}
+                        id="payment-screenshot"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                        onChange={handleScreenshotChange}
+                        disabled={submitMutation.isPending}
+                        className="sr-only"
+                      />
+
+                      {!screenshotFile ? (
+                        <button
+                          type="button"
+                          onClick={() => screenshotInputRef.current?.click()}
+                          disabled={submitMutation.isPending}
+                          className="w-full rounded-lg border border-dashed border-border bg-muted/20 hover:bg-muted/40 transition-colors p-4 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <Upload className="size-4 text-muted-foreground" />
+                          <span className="text-xs font-medium text-foreground">
+                            Click to upload payment screenshot
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            JPG, PNG, or WEBP · Max 1 MB
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5">
+                          {screenshotPreviewUrl && (
+                            <div className="relative overflow-hidden rounded-md border border-border bg-background flex items-center justify-center max-h-56">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={screenshotPreviewUrl}
+                                alt="Payment screenshot preview"
+                                className="max-h-56 w-auto object-contain"
+                              />
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-medium text-foreground truncate">
+                                {screenshotFile.name}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground tabular-nums">
+                                {(screenshotFile.size / 1024).toFixed(1)} KB
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-xs px-2.5"
+                                disabled={submitMutation.isPending}
+                                onClick={() => screenshotInputRef.current?.click()}
+                              >
+                                Replace
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 text-xs px-2 text-destructive hover:text-destructive"
+                                disabled={submitMutation.isPending}
+                                onClick={handleRemoveScreenshot}
+                              >
+                                <Trash2 className="size-3.5 mr-1" />
+                                Remove
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {screenshotError && (
+                        <p role="alert" className="text-xs text-destructive font-medium">
+                          {screenshotError}
+                        </p>
                       )}
                     </div>
 
@@ -730,7 +913,7 @@ export function CheckoutClient() {
                       <Button
                         type="submit"
                         className="w-full h-10 shadow-sm lg:shadow-none"
-                        disabled={submitMutation.isPending}
+                        disabled={!canSubmit}
                       >
                         {submitMutation.isPending ? (
                           <>

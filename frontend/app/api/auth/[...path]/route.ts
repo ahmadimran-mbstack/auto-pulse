@@ -12,7 +12,7 @@ import {
 // Reference: https://neon.com/docs/auth/quick-start/nextjs-api-only
 const baseHandlers = auth.handler();
 
-export const AUTH_COOKIE_NAMES = [
+const AUTH_COOKIE_NAMES = [
   "__Secure-neon-auth.session_token",
   "__Secure-neon-auth.local.session_data",
   "__Secure-neon-auth.session_challenge",
@@ -54,8 +54,11 @@ async function sanitizeAuthRequest(request: Request, forceOrigin?: string): Prom
   const rawOrigin = headers.get("origin") || "";
   const rawReferer = headers.get("referer") || "";
 
-  const proto = headers.get("x-forwarded-proto") || "https";
   const host = headers.get("x-forwarded-host") || headers.get("host");
+  const isLocalHost = Boolean(
+    host && /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(host)
+  );
+  const proto = headers.get("x-forwarded-proto") || (isLocalHost ? "http" : "https");
   const hostOrigin = host ? `${proto}://${host}` : null;
   const fallbackOrigin = hostOrigin || process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
 
