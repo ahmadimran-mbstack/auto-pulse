@@ -9,6 +9,7 @@ customization_facts, customization_versions, customization_settings,
 customization_jobs, and customization_version_id / caption_embedding columns
 on posts and run tables. Also migrates existing profiles.sample_posts.
 """
+import os
 from typing import Sequence, Union
 
 from alembic import op
@@ -16,14 +17,12 @@ import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects import postgresql
 
-from app.core.config import settings
-
 revision: str = "h8c9d0e1f2a3"
 down_revision: Union[str, Sequence[str], None] = "g7b8c9d0e1f2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-EMBED_DIM = settings.EMBEDDING_DIM
+EMBED_DIM = int(os.environ.get("EMBEDDING_DIM", "384"))
 
 
 def upgrade() -> None:
