@@ -408,9 +408,9 @@ def start_automated_scheduler():
 
 
 async def _background_email_outbox_loop():
-    """Poll the email_logs outbox every 10s for retries and stuck-row recovery."""
-    logger.info("AutoPulse email outbox worker loop started (interval: 10s)")
-    await asyncio.sleep(3)
+    """Poll the email_logs outbox every 3s for retries and stuck-row recovery."""
+    logger.info("AutoPulse email outbox worker loop started (interval: 3s)")
+    await asyncio.sleep(1)
     while True:
         try:
             await asyncio.to_thread(_run_email_outbox_cycle)
@@ -419,7 +419,7 @@ async def _background_email_outbox_loop():
             break
         except Exception as exc:
             logger.error(f"Error in email outbox cycle: {exc}", exc_info=True)
-        await asyncio.sleep(10)
+        await asyncio.sleep(3)
 
 
 def _run_email_outbox_cycle():
