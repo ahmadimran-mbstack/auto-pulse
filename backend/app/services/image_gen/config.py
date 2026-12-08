@@ -50,6 +50,20 @@ PROMPT_CACHE_DIR: Path = GENERATED_IMAGES_DIR / "cache"
 TEST_CARDS_DIR: Path = GENERATED_IMAGES_DIR / "test_cards"
 
 
+def is_test_mock_mode() -> bool:
+    """Explicit test-only mock guard; NEVER active in production or outside pytest/test env."""
+    if os.environ.get("IMAGE_TEST_MODE", "").strip().lower() != "true":
+        return False
+    app_env = (
+        os.environ.get("APP_ENV")
+        or os.environ.get("ENVIRONMENT")
+        or ""
+    ).strip().lower()
+    if app_env == "production":
+        return False
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or app_env == "test"
+
+
 def is_image_live() -> bool:
     """Mock mode is the default; live calls require IMAGE_LIVE=true."""
     value = os.environ.get("IMAGE_LIVE")

@@ -4,6 +4,7 @@ import io
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from PIL import Image
 
 from app.services.customization.policy import (
@@ -18,6 +19,7 @@ from app.services.image_gen.composer import (
     compose_post_image,
     select_corner_style,
 )
+from app.services.image_gen.config import is_test_mock_mode
 from app.services.image_gen.content_extractor import (
     build_fallback_bullets,
     headline_only_fallback,
@@ -131,7 +133,7 @@ def test_illustration_prompt_3d_studio_and_cache_key():
     assert "#10B981" in prompt
     assert "#F59E0B" in prompt
     assert "transparent background" in prompt
-    assert "No text" in prompt
+    assert "no text" in prompt.lower()
 
     char_prompt = build_character_illustration_prompt("founder pointing at chart", "#16A34A", secondary_hex="#4ADE80")
     assert "#16A34A" in char_prompt
@@ -148,12 +150,17 @@ def test_illustration_prompt_3d_studio_and_cache_key():
     assert k1 != k2
 
 
-def test_corner_style_rotation_and_composer_brand_fidelity():
+def test_corner_style_rotation_and_composer_brand_fidelity(tmp_path):
     assert len(CORNER_STYLES) == 7
     _LAST_CORNER_STYLE_BY_USER.clear()
     first = select_corner_style("post-1", user_id="u-corner")
     second = select_corner_style("post-1", user_id="u-corner")
     assert first != second
+
+    ill_path = tmp_path / "ill.png"
+    ill_img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    ill_img.paste((16, 185, 129, 255), (48, 48, 208, 208))
+    ill_img.save(ill_path, format="PNG")
 
     content = {
         "headline": "Why Clear Systems Beat Chaos",
@@ -164,6 +171,13 @@ def test_corner_style_rotation_and_composer_brand_fidelity():
             {"icon": "trending-up", "text": "Steady daily growth"},
         ],
     }
+
+    with pytest.raises(ValueError, match="illustration_required"):
+        compose_post_image(
+            content=content,
+            brand_kit={"user_id": "u-test", "post_id": "p-no-ill", "primary": "#10B981"},
+            illustration_path=None,
+        )
 
     for style in CORNER_STYLES:
         png = compose_post_image(
@@ -178,9 +192,117 @@ def test_corner_style_rotation_and_composer_brand_fidelity():
                 "primary": "#10B981",
                 "secondary": "#34D399",
             },
+            illustration_path=str(ill_path),
         )
         with Image.open(io.BytesIO(png)) as img:
             assert img.size == (1080, 1080)
+
+
+def test_test_mock_guard_fails_safe_in_prod_and_unset_env(monkeypatch):
+    monkeypatch.setenv("IMAGE_TEST_MODE", "true")
+    monkeypatch.setenv("APP_ENV", "production")
+    assert is_test_mock_mode() is False
+
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    assert is_test_mock_mode() is False
+
+    monkeypatch.setenv("APP_ENV", "test")
+    assert is_test_mock_mode() is True
+
+
+def test_brand_layout_runs_live_even_when_image_live_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMAGE_LIVE", "false")
+    monkeypatch.delenv("IMAGE_TEST_MODE", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-never-logged")
+    monkeypatch.setattr("app.services.image_gen.generator.GENERATED_IMAGES_DIR", tmp_path)
+    monkeypatch.setattr("app.services.image_gen.prompt_builder.PROMPT_CACHE_DIR", tmp_path / "cache")
+
+    class FailingImages:
+        def __init__(self):
+            self.calls = 0
+
+        def generate(self, **kwargs):
+            self.calls += 1
+            raise RuntimeError("boom")
+
+    class FailingClient:
+        def __init__(self):
+            self.images = FailingImages()
+
+    client = FailingClient()
+    fake_extracted = {
+        "headline": "Consistent Brand Voice?",
+        "highlight": "Brand Voice?",
+        "bullets": [
+            {"icon": "shield-check", "text": "Fewer manual errors"},
+            {"icon": "clock", "text": "Faster team handoffs"},
+            {"icon": "trending-up", "text": "Steady daily growth"},
+        ],
+        "illustration_subject": "3D megaphone",
+        "used_headline_only_fallback": False,
+    }
+    with patch("app.services.image_gen.generator.extract_image_content", return_value=fake_extracted), \
+         patch("app.services.image_gen.generator.log_image_event"), \
+         patch("app.services.image_gen.generator.get_total_live_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_user_month_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_post_live_generation_count", return_value=0):
+        res = generate_post_image(
+            post_text="Sample post text with enough details for extraction.",
+            user_id="u-live-check",
+            post_id="p-live-check",
+            brand_details={"brand_name": "Acme", "domain": "acme.io", "primary": "#F97316", "secondary": "#FDBA74"},
+            template="brand_layout",
+            openai_client=client,
+        )
+
+    assert client.images.calls == 2
+    assert res["status"] == "failed"
+    assert res["image_path"] is None
+
+
+def test_attach_image_to_post_emits_image_failed_never_completed():
+    from app.services.post_images import attach_image_to_post
+
+    events = []
+
+    class FakeEmitter:
+        def emit(self, event_type, message, agent=None, status=None, payload=None, flush_now=False):
+            events.append((event_type, status, payload))
+
+    class FakeDB:
+        def commit(self):
+            pass
+
+    post = SimpleNamespace(
+        id="post-fail-1",
+        user_id="user-fail-1",
+        caption="Sample post text.",
+        topic_title="Sample",
+        image_status="none",
+        image_key=None,
+        image_spec={},
+        updated_at=None,
+    )
+    failed_res = {
+        "status": "failed",
+        "image_path": None,
+        "cost_usd": 0.02,
+        "attempts": 2,
+        "failure_reason": "openai_error: RuntimeError",
+    }
+    with patch("app.services.post_images.object_session", return_value=FakeDB()), \
+         patch("app.services.post_images._run_generate_in_thread", return_value=failed_res):
+        out = attach_image_to_post(post, emitter=FakeEmitter())
+
+    assert out["image_status"] == "failed"
+    assert out["image_url"] is None
+    assert out["details"]["reason"] == "openai_error: RuntimeError"
+    event_types = [e[0] for e in events]
+    assert "image_started" in event_types
+    assert "image_failed" in event_types
+    assert "image_completed" not in event_types
 
 
 def test_fallback_bullets_punctuation_and_live_failure_retries(tmp_path, monkeypatch):
@@ -238,3 +360,46 @@ def test_fallback_bullets_punctuation_and_live_failure_retries(tmp_path, monkeyp
     assert client.images.calls == 2
     assert res["status"] == "failed"
     assert res["image_path"] is None
+
+
+def test_attach_image_to_post_emits_image_failed_never_completed():
+    from app.services.post_images import attach_image_to_post
+
+    events = []
+
+    class FakeEmitter:
+        def emit(self, event_type, message, agent=None, status=None, payload=None, flush_now=False):
+            events.append((event_type, status, payload))
+
+    class FakeDB:
+        def commit(self):
+            pass
+
+    post = SimpleNamespace(
+        id="post-fail-1",
+        user_id="user-fail-1",
+        caption="Sample post text.",
+        topic_title="Sample",
+        image_status="none",
+        image_key=None,
+        image_spec={},
+        updated_at=None,
+    )
+    failed_res = {
+        "status": "failed",
+        "image_path": None,
+        "cost_usd": 0.02,
+        "attempts": 2,
+        "failure_reason": "openai_error: RuntimeError",
+    }
+    with patch("app.services.post_images.object_session", return_value=FakeDB()), \
+         patch("app.services.post_images._run_generate_in_thread", return_value=failed_res):
+        out = attach_image_to_post(post, emitter=FakeEmitter())
+
+    assert out["image_status"] == "failed"
+    assert out["image_url"] is None
+    assert out["details"]["reason"] == "openai_error: RuntimeError"
+    event_types = [e[0] for e in events]
+    assert "image_started" in event_types
+    assert "image_failed" in event_types
+    assert "image_completed" not in event_types

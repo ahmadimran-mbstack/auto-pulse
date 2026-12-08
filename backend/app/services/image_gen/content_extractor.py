@@ -53,7 +53,7 @@ CONTENT_EXTRACT_PROMPT = ChatPromptTemplate.from_messages([
         "RULES:\n"
         "- headline: Max 10 words, Title Case, taken from the post's hook or main idea. No em dashes.\n"
         "- highlight: 1 to 3 exact words that appear in the headline.\n"
-        "- bullets: 3 or 4 items, max 4 words each, Title Case. Each bullet must come from a real point in the post.\n"
+        "- bullets: 3 or 4 items, 2 to 5 words each, Title Case. Each bullet must be a complete short point from the post (never cut-off fragments).\n"
         "- icon: Must be one of these exact names: {allowed_icons}.\n"
         "- illustration_subject: ONE simple everyday object (max 6 words), e.g. 'glossy blue megaphone', 'desk clock and calendar', "
         "'magnifying glass over chart'. NO people, NO faces, NO logos, NO brand names, NO letters.\n"
@@ -173,8 +173,8 @@ def validate_image_content(out: ImageContentOutput) -> Tuple[bool, List[str]]:
     for idx, b in enumerate(out.bullets):
         bt = (b.text or "").strip()
         bwc = _word_count(bt)
-        if not bt or bwc > 4:
-            errors.append(f"bullet[{idx}] '{bt}' must be 1-4 words (got {bwc}).")
+        if not bt or bwc < 2 or bwc > 5:
+            errors.append(f"bullet[{idx}] '{bt}' must be 2-5 words (got {bwc}).")
         if "—" in bt or "–" in bt or "--" in bt:
             errors.append(f"bullet[{idx}] contains em dash.")
         if (b.icon or "").strip() not in allowed_set:

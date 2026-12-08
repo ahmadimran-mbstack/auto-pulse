@@ -36,6 +36,7 @@ def client():
 
 @pytest.fixture(autouse=True)
 def disable_live_image_generation_by_default(monkeypatch):
+    monkeypatch.setenv("IMAGE_TEST_MODE", "true")
     monkeypatch.setenv("IMAGE_LIVE", "false")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(settings, "IMAGE_LIVE", False)

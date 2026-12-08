@@ -112,17 +112,50 @@ def test_profile_photo_upload_is_cropped_square():
 
 
 def test_post_with_no_business_info_gets_clean_image(tmp_path, monkeypatch):
-    monkeypatch.setenv("IMAGE_LIVE", "false")
+    import base64
+    import io
+
+    ill = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    ill.paste((47, 128, 255, 255), (256, 256, 768, 768))
+    buf = io.BytesIO()
+    ill.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    fake_openai = SimpleNamespace(
+        images=SimpleNamespace(
+            generate=lambda **kwargs: SimpleNamespace(
+                data=[SimpleNamespace(b64_json=b64)],
+                usage=SimpleNamespace(input_tokens=100, output_tokens=200),
+            )
+        )
+    )
+    valid_content = {
+        "headline": "Manual Updates Waste Team Hours",
+        "highlight": "Waste Team",
+        "bullets": [
+            {"icon": "clock", "text": "Cut Manual Work"},
+            {"icon": "check-circle", "text": "Use Simple Steps"},
+            {"icon": "trending-up", "text": "Save Daily Time"},
+        ],
+        "illustration_subject": "clock",
+        "used_headline_only_fallback": False,
+    }
     monkeypatch.setattr("app.services.image_gen.generator.GENERATED_IMAGES_DIR", tmp_path)
-    with patch("app.services.image_gen.generator.log_image_event"):
+    monkeypatch.setattr("app.services.image_gen.prompt_builder.PROMPT_CACHE_DIR", tmp_path / "cache")
+    with patch("app.services.image_gen.generator.get_total_live_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_user_month_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_post_live_generation_count", return_value=0), \
+         patch("app.services.image_gen.generator.extract_image_content", return_value=valid_content), \
+         patch("app.services.image_gen.generator.log_image_event"):
         res = generate_post_image(
             post_text="Most teams lose hours chasing manual updates.\n\nA simple workflow fixes it.",
             user_id="no_biz_user",
             post_id="no_biz_post",
             brand_details={"brand_name": "", "domain": "", "logo_path": None, "primary": "#2F80FF", "secondary": "#77ACFF"},
             template="brand_layout",
+            openai_client=fake_openai,
         )
-    assert res["cost_usd"] == 0.0
+    assert res["status"] == "ok"
     assert Path(res["image_path"]).exists()
     with Image.open(res["image_path"]) as im:
         assert im.size == (1080, 1080)
@@ -164,10 +197,10 @@ def test_openai_error_returns_fallback_layout_and_logs(tmp_path, monkeypatch):
             template="brand_layout",
             openai_client=fake_openai,
         )
-    assert res["status"] == "fallback_layout"
+    assert res["status"] == "failed"
     assert res["cost_usd"] == 0.0
-    assert res["used_fallback_layout"] is True
-    assert Path(res["image_path"]).exists()
+    assert res["used_fallback_layout"] is False
+    assert res["image_path"] is None
     assert len(logged) >= 1
 
 
@@ -274,10 +307,10 @@ def test_character_moderation_refusal_falls_back_to_branded_layout(tmp_path, mon
             openai_client=SimpleNamespace(images=RefusedImages()),
         )
 
-    assert result["status"] == "fallback_layout"
+    assert result["status"] == "failed"
     assert result["failure_reason"] == "moderation_refusal"
-    assert result["used_fallback_layout"] is True
-    assert Path(result["image_path"]).is_file()
+    assert result["used_fallback_layout"] is False
+    assert result["image_path"] is None
     assert any(event["failure_reason"] == "moderation_refusal" for event in logged)
 
 
@@ -292,9 +325,20 @@ def test_budget_cap_blocks_openai_call_and_uses_fallback_layout(tmp_path, monkey
             called["n"] += 1
             raise AssertionError("Should not be called when budget cap reached")
 
+    valid_content = {
+        "headline": "Fast Replies Matter",
+        "highlight": "Fast Replies",
+        "bullets": [
+            {"icon": "clock", "text": "Reply Under Two Minutes"},
+            {"icon": "phone", "text": "Capture Missed Calls"},
+            {"icon": "trending-up", "text": "Book More Jobs"},
+        ],
+        "illustration_subject": "clock",
+        "used_headline_only_fallback": False,
+    }
     logged = []
     with patch("app.services.image_gen.generator.get_total_live_spend", return_value=4.50), \
-         patch("app.services.image_gen.generator.extract_image_content", return_value={"headline": "Fast Replies Matter", "highlight": "Fast Replies", "bullets": [{"icon": "clock", "text": "Reply Fast"}], "illustration_subject": "clock", "used_headline_only_fallback": False}), \
+         patch("app.services.image_gen.generator.extract_image_content", return_value=valid_content), \
          patch("app.services.image_gen.generator.log_image_event", side_effect=lambda r, db=None: logged.append(r)):
         res = generate_post_image(
             post_text="Fast replies win more leads.",
@@ -305,17 +349,17 @@ def test_budget_cap_blocks_openai_call_and_uses_fallback_layout(tmp_path, monkey
             openai_client=SimpleNamespace(images=SpyImages()),
         )
     assert called["n"] == 0
-    assert res["status"] == "fallback_layout"
+    assert res["status"] == "failed"
     assert res["failure_reason"] == "budget_blocked"
     assert res["cost_usd"] == 0.0
-    assert len(logged) == 1
+    assert res["image_path"] is None
 
 
 def test_content_call_bad_json_twice_uses_headline_only_layout():
     with patch("app.services.image_gen.content_extractor.call_llm_prompt", side_effect=ValueError("bad json")):
         out = extract_image_content("Why fast replies win more service leads.\n\nMost teams reply too slowly.")
     assert out["used_headline_only_fallback"] is True
-    assert out["bullets"] == []
+    assert len(out["bullets"]) == 3
     assert out["headline"] == "Why fast replies win more service leads."
 
 

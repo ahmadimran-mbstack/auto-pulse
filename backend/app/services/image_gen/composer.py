@@ -34,7 +34,7 @@ ALLOWED_ICONS: Tuple[str, ...] = (
 DEFAULT_ICON = "check-circle"
 
 SAFE_MARGIN = 60
-RIGHT_TEXT_MAX_X = 640
+RIGHT_TEXT_MAX_X = 595
 CHARACTER_HEADLINE_ZONE = (SAFE_MARGIN, 182, 610, 920)
 CHARACTER_ILLUSTRATION_ZONE = (645, 220, 1025, 920)
 BRAND_LOGO_ZONE = (SAFE_MARGIN, 54, 280, 126)
@@ -521,33 +521,35 @@ def compose_post_image(
         row_start_y = cur_y + 30
         avail_h = bottom_limit - row_start_y
         n_rows = len(active_bullets)
-        circle_sz = 104 if n_rows <= 3 else 88
-        row_step = min(132, max(circle_sz + 16, avail_h // max(1, n_rows)))
-        bullet_font = _load_font(FONT_MEDIUM_PATH, 34 if n_rows <= 3 else 30)
-        text_x = SAFE_MARGIN + circle_sz + 24
+        circle_sz = 96 if n_rows <= 3 else 84
+        row_step = min(132, max(circle_sz + 18, avail_h // max(1, n_rows)))
+        bullet_font = _load_font(FONT_MEDIUM_PATH, 31 if n_rows <= 3 else 27)
+        text_x = SAFE_MARGIN + circle_sz + 20
         text_max_w = max(200, RIGHT_TEXT_MAX_X - text_x)
 
-        ring_fill = _darken_rgb(primary_rgb, 0.78) + (255,)
+        ring_fill = _darken_rgb(primary_rgb, 0.76) + (255,)
         for i, b in enumerate(active_bullets):
             cy = row_start_y + i * row_step
             cx = SAFE_MARGIN
             # Circle ring + dark brand fill
             draw.ellipse([cx, cy, cx + circle_sz, cy + circle_sz], fill=ring_fill, outline=primary_rgb + (255,), width=4)
-            # Brand-tinted icon centered inside circle
+            # Crisp high-contrast icon centered inside brand-colored circle
             icon_sz = int(circle_sz * 0.52)
-            icon_img = _load_tinted_icon(str(b.get("icon") or DEFAULT_ICON), icon_sz, text_accent_rgb)
+            icon_img = _load_tinted_icon(str(b.get("icon") or DEFAULT_ICON), icon_sz, (255, 255, 255))
             canvas.alpha_composite(icon_img, (cx + (circle_sz - icon_sz) // 2, cy + (circle_sz - icon_sz) // 2))
 
-            # Bullet text (max 2 lines)
+            # Bullet text (max 2 lines, centered vertically against circle)
             b_lines = _wrap_plain_lines(draw, str(b.get("text") or ""), bullet_font, text_max_w, max_lines=2)
-            b_lh = 40 if n_rows <= 3 else 35
-            total_th = len(b_lines) * b_lh
-            ty = cy + (circle_sz - total_th) // 2 - 4
-            for bl in b_lines:
-                draw.text((text_x, ty), bl, font=bullet_font, fill=(245, 247, 250, 255))
-                ty += b_lh
+            line_boxes = [draw.textbbox((0, 0), bl, font=bullet_font) for bl in b_lines]
+            line_heights = [max(1, bb[3] - bb[1]) for bb in line_boxes]
+            line_gap = 8
+            total_th = sum(line_heights) + line_gap * max(0, len(b_lines) - 1)
+            ty = cy + (circle_sz - total_th) // 2
+            for bl, bb, lh in zip(b_lines, line_boxes, line_heights):
+                draw.text((text_x, ty - bb[1]), bl, font=bullet_font, fill=(245, 247, 250, 255))
+                ty += lh + line_gap
 
-    # 5. Illustration (layout a) or large icon fallback (layout b)
+    # 5. Illustration (required — never render final image without an illustration)
     ill_bottom = 915 if domain else 975
     ill_box = (
         CHARACTER_ILLUSTRATION_ZONE
@@ -558,27 +560,8 @@ def compose_post_image(
     if illustration_path:
         pasted = _paste_illustration(canvas, illustration_path, ill_box)
 
-    if not pasted and active_bullets:
-        # Layout (b): no illustration -> draw first bullet's icon large in right area
-        first_icon = str(active_bullets[0].get("icon") or DEFAULT_ICON)
-        ix_center = (ill_box[0] + ill_box[2]) // 2
-        iy_center = (ill_box[1] + ill_box[3]) // 2
-        outer_r = 135
-        ring_fill = _darken_rgb(primary_rgb, 0.80) + (255,)
-        draw.ellipse(
-            [ix_center - outer_r, iy_center - outer_r, ix_center + outer_r, iy_center + outer_r],
-            fill=ring_fill,
-            outline=primary_rgb + (255,),
-            width=6,
-        )
-        inner_r = 112
-        draw.ellipse(
-            [ix_center - inner_r, iy_center - inner_r, ix_center + inner_r, iy_center + inner_r],
-            outline=_lighten_rgb(primary_rgb, 0.25) + (180,),
-            width=2,
-        )
-        big_icon = _load_tinted_icon(first_icon, 148, text_accent_rgb)
-        canvas.alpha_composite(big_icon, (ix_center - 74, iy_center - 74))
+    if not pasted:
+        raise ValueError("illustration_required: compose_post_image requires a valid illustration")
 
     # 6. Footer pill (only when domain is present)
     if domain:
