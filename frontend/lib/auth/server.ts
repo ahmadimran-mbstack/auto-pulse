@@ -38,8 +38,11 @@ async function createSafeNextRequestContext() {
       return headerStore.get(name) ?? null;
     },
     getOrigin() {
-      const proto = headerStore.get("x-forwarded-proto") || "https";
       const host = headerStore.get("x-forwarded-host") || headerStore.get("host");
+      const isLocalHost = Boolean(
+        host && /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(host)
+      );
+      const proto = headerStore.get("x-forwarded-proto") || (isLocalHost ? "http" : "https");
       const hostOrigin = host ? `${proto}://${host}` : null;
       const raw =
         headerStore.get("origin") ||

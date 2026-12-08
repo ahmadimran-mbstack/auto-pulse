@@ -16,8 +16,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("payments", sa.Column("screenshot_key", sa.Text(), nullable=True))
+    op.execute("ALTER TABLE payments ADD COLUMN IF NOT EXISTS screenshot_key TEXT")
 
 
 def downgrade() -> None:
-    op.drop_column("payments", "screenshot_key")
+    op.execute("ALTER TABLE payments DROP COLUMN IF EXISTS screenshot_key")

@@ -31,6 +31,7 @@ import {
   getSlackStatus,
   disconnectSlack,
   createPlaygroundRun,
+  type CreatePlaygroundRunInput,
   cancelPlaygroundRun,
   getPlaygroundRunEvents,
   getRun,
@@ -472,8 +473,12 @@ export function useDeletePostMutation(userId: string) {
 
 // Mutation to trigger an experimental playground run
 export function useCreatePlaygroundRunMutation() {
-  return useMutation<{ run_id: string; status?: string }, Error, string | undefined>({
-    mutationFn: (topicHint?: string) => createPlaygroundRun(topicHint),
+  return useMutation<
+    { run_id: string; status?: string },
+    Error,
+    string | CreatePlaygroundRunInput | undefined
+  >({
+    mutationFn: (input?: string | CreatePlaygroundRunInput) => createPlaygroundRun(input),
   });
 }
 

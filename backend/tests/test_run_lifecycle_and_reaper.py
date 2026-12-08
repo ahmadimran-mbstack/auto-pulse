@@ -104,11 +104,13 @@ def test_startup_cleanup_marks_old_boot_runs_interrupted(db_test_schema):
 
     run_old = uuid.uuid4()
     run_curr = uuid.uuid4()
+    run_fresh_foreign = uuid.uuid4()
     user_id = "user_boot_test"
+    stale_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)
 
     with SessionLocal() as db:
         db.execute(text(f'SET search_path TO "{schema_name}"'))
-        # Old run from prior deploy still marked running
+        # Old run from prior deploy still marked running (genuinely stale)
         p_old = PlaygroundRun(
             id=run_old,
             user_id=user_id,
@@ -116,6 +118,8 @@ def test_startup_cleanup_marks_old_boot_runs_interrupted(db_test_schema):
             boot_id=old_boot,
             current_step="drafter",
             current_node="drafter",
+            started_at=stale_at,
+            last_progress_at=stale_at,
         )
         gen_old = GenerationRun(
             id=run_old,
@@ -126,6 +130,8 @@ def test_startup_cleanup_marks_old_boot_runs_interrupted(db_test_schema):
             boot_id=old_boot,
             current_step="drafter",
             current_node="drafter",
+            started_at=stale_at,
+            last_progress_at=stale_at,
         )
         # Current run from this boot
         p_curr = PlaygroundRun(
@@ -146,7 +152,16 @@ def test_startup_cleanup_marks_old_boot_runs_interrupted(db_test_schema):
             current_step="finder",
             current_node="finder",
         )
-        db.add_all([p_old, gen_old, p_curr, gen_curr])
+        # Fresh run owned by a sibling process (foreign boot) that is still progressing
+        p_fresh = PlaygroundRun(
+            id=run_fresh_foreign,
+            user_id=user_id,
+            status="running",
+            boot_id=old_boot,
+            current_step="drafter",
+            current_node="drafter",
+        )
+        db.add_all([p_old, gen_old, p_curr, gen_curr, p_fresh])
         db.commit()
 
         # Run startup cleanup with current_boot
@@ -163,6 +178,10 @@ def test_startup_cleanup_marks_old_boot_runs_interrupted(db_test_schema):
         db_curr_gen = db.query(GenerationRun).filter(GenerationRun.id == run_curr).first()
         assert db_curr_p.status == "running"
         assert db_curr_gen.status == "running"
+
+        # A fresh foreign-boot run that is still progressing must NOT be interrupted
+        db_fresh_p = db.query(PlaygroundRun).filter(PlaygroundRun.id == run_fresh_foreign).first()
+        assert db_fresh_p.status == "running"
 
 
 def test_reaper_marks_stale_run_and_ignores_recent_one(db_test_schema):

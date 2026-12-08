@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_PRIMARY_HEX = "#2F80FF"
 MAX_LOGO_BYTES = 2 * 1024 * 1024  # 2 MB
 LOGO_MAX_SIDE_PX = 512
+PROFILE_PHOTO_MAX_SIDE_PX = 512
+PROFILE_PHOTO_MIN_SHORT_SIDE_PX = 800
+PROFILE_PHOTO_CONSENT_VERSION = 1
 BUSINESS_TAB_PATH = "/app/customize?tab=business"
 HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -154,6 +157,57 @@ def validate_and_process_logo(data: bytes, filename: str = "") -> Tuple[bytes, s
     return data, mime_type, ext, thumb_bytes
 
 
+def validate_and_process_profile_photo(
+    data: bytes, filename: str = ""
+) -> Tuple[bytes, str, str, bytes, int]:
+    """Validate a profile picture (PNG/JPG/WebP, max 2 MB) and produce a square PNG copy.
+
+    Returns (original_bytes, mime_type, ext, thumb_png_bytes, source_short_side_px).
+    """
+    if not data:
+        raise BrandValidationError("Uploaded profile picture is empty.")
+    if len(data) > MAX_LOGO_BYTES:
+        raise BrandValidationError("Profile picture exceeds the 2 MB maximum size.")
+    if (filename or "").lower().endswith(".svg"):
+        raise BrandValidationError("SVG profile pictures are not allowed. Please upload PNG, JPG, or WebP.")
+
+    sig = _detect_image_signature(data)
+    if not sig:
+        raise BrandValidationError(
+            "Invalid profile picture file. Only PNG, JPG, and WebP images are accepted."
+        )
+    mime_type, ext = sig
+    source_short_side_px = 0
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(data)) as img:
+            rgba = img.convert("RGBA")
+            w, h = rgba.size
+            if w <= 0 or h <= 0:
+                raise BrandValidationError("Profile picture has invalid dimensions.")
+            source_short_side_px = min(w, h)
+            side = source_short_side_px
+            left = (w - side) // 2
+            top = (h - side) // 2
+            rgba = rgba.crop((left, top, left + side, top + side))
+            if side > PROFILE_PHOTO_MAX_SIDE_PX:
+                rgba = rgba.resize(
+                    (PROFILE_PHOTO_MAX_SIDE_PX, PROFILE_PHOTO_MAX_SIDE_PX),
+                    Image.Resampling.LANCZOS,
+                )
+            buf = io.BytesIO()
+            rgba.save(buf, format="PNG", optimize=True)
+            thumb_bytes = buf.getvalue()
+    except BrandValidationError:
+        raise
+    except Exception as exc:
+        raise BrandValidationError(f"Could not decode profile picture: {exc}") from exc
+
+    return data, mime_type, ext, thumb_bytes, source_short_side_px
+
+
 def build_brand_warning(missing: List[str]) -> Optional[Dict[str, Any]]:
     """Build a stable brand_warning payload or None when nothing is missing."""
     if not missing:
@@ -217,6 +271,27 @@ def _resolve_logo_local_path(user_id: str, thumb_key: Optional[str], orig_key: O
         return None
 
 
+def _resolve_profile_photo_local_path(
+    user_id: str, thumb_key: Optional[str], orig_key: Optional[str]
+) -> Optional[str]:
+    """Resolve the stored profile picture to a local readable path, preferring full-res orig_key."""
+    key = orig_key or thumb_key
+    if not key:
+        return None
+    cache_dir = GENERATED_IMAGES_DIR / "profile_photos_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:48]
+    local_path = cache_dir / f"{safe_uid}_{Path(key).name}"
+    try:
+        storage = get_storage_backend()
+        data = storage.get(key)
+        local_path.write_bytes(data)
+        return str(local_path)
+    except Exception as exc:
+        logger.warning(f"Could not load profile photo key={key} for user={user_id}: {exc}")
+        return None
+
+
 def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
     """Return resolved brand kit + missing list + brand_warning for user_id."""
     should_close = False
@@ -263,6 +338,28 @@ def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
         orig_key = getattr(profile, "brand_logo_key", None)
         thumb_key = getattr(profile, "brand_logo_thumb_key", None)
         logo_path = _resolve_logo_local_path(user_id, thumb_key, orig_key)
+        photo_orig_key = getattr(profile, "profile_photo_key", None)
+        photo_thumb_key = getattr(profile, "profile_photo_thumb_key", None)
+        photo_path = _resolve_profile_photo_local_path(user_id, photo_thumb_key, photo_orig_key)
+        photo_short_side = getattr(profile, "profile_photo_short_side_px", None)
+        photo_consent_at = getattr(profile, "profile_photo_consent_at", None)
+        photo_consent_version = getattr(profile, "profile_photo_consent_version", None)
+        use_photo_in_posts = bool(getattr(profile, "use_profile_photo_in_posts", False))
+        photo_mode = str(getattr(profile, "profile_photo_mode", "real_cutout") or "real_cutout")
+        character_consent_at = getattr(profile, "profile_photo_character_consent_at", None)
+        character_key = getattr(profile, "profile_photo_character_key", None)
+        character_style = getattr(profile, "profile_photo_character_style", None)
+        character_version = int(getattr(profile, "profile_photo_character_version", 0) or 0)
+        scene_consent_at = getattr(profile, "profile_photo_scene_consent_at", None)
+        scene_key = getattr(profile, "profile_photo_scene_key", None)
+        scene_style = getattr(profile, "profile_photo_scene_style", None)
+        scene_version = int(getattr(profile, "profile_photo_scene_version", 0) or 0)
+        scene_face_box = getattr(profile, "profile_photo_scene_face_box", None)
+        effective_consent_at = (
+            photo_consent_at
+            or (scene_consent_at if photo_mode == "ai_scene" else None)
+            or (character_consent_at if photo_mode == "character_avatar" else None)
+        )
 
         missing: List[str] = []
         if not logo_path:
@@ -281,6 +378,23 @@ def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
             "logo_path": logo_path,
             "logo_key": orig_key,
             "logo_thumb_key": thumb_key,
+            "profile_photo_key": photo_orig_key,
+            "profile_photo_thumb_key": photo_thumb_key,
+            "profile_photo_path": photo_path,
+            "profile_photo_short_side_px": photo_short_side,
+            "profile_photo_consent_at": effective_consent_at,
+            "profile_photo_consent_version": photo_consent_version,
+            "use_profile_photo_in_posts": use_photo_in_posts,
+            "profile_photo_mode": photo_mode,
+            "profile_photo_character_consent_at": character_consent_at,
+            "profile_photo_character_key": character_key,
+            "profile_photo_character_style": character_style,
+            "profile_photo_character_version": character_version,
+            "profile_photo_scene_consent_at": scene_consent_at,
+            "profile_photo_scene_key": scene_key,
+            "profile_photo_scene_style": scene_style,
+            "profile_photo_scene_version": scene_version,
+            "profile_photo_scene_face_box": scene_face_box,
             "primary": primary,
             "secondary": secondary,
             "has_custom_colors": has_custom_colors,

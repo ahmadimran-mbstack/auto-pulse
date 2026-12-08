@@ -157,6 +157,7 @@ def request_approval(
     if to_email:
         try:
             from app.services.image import post_has_image
+            from app.services.post_images import post_has_real_image
             send_approval_email(
                 to_email=to_email,
                 display_name=display_name,
@@ -170,7 +171,9 @@ def request_approval(
                 needs_review=getattr(post, "needs_review", False),
                 first_comment=(getattr(post, "image_spec", None) or {}).get("first_comment"),
                 publish_notice=publish_notice,
-                has_image=post_has_image(getattr(post, "image_spec", None)),
+                has_image=post_has_real_image(post) or post_has_image(getattr(post, "image_spec", None)),
+                image_alt_text=(getattr(post, "image_spec", None) or {}).get("alt_text"),
+                can_regenerate=getattr(post, "media_format", None) == "ai_image",
             )
             email_dispatched = True
             logger.info(f"Approval email dispatched for post {post.id} to {to_email}")
@@ -297,6 +300,29 @@ def decide_approval(
 
         db.commit()
 
+        # Record format feedback event (best-effort)
+        try:
+            from app.services.format_selector import record_feedback_event
+
+            decided_post = db.query(Post).filter(Post.id == claimed_post_id).first()
+            removed_indices = getattr(decided_post, "removed_paragraph_indices", None) or [] if decided_post else []
+            record_feedback_event(
+                db,
+                user_id=str(claimed_user_id),
+                post_id=claimed_post_id,
+                event_type=decision,
+                channel=decided_via,
+                decision_log_id=getattr(decided_post, "format_decision_id", None) if decided_post else None,
+                payload={
+                    "had_paragraph_edits": bool(removed_indices),
+                    "removed_count": len(removed_indices),
+                    "media_format": (getattr(decided_post, "media_format", None) or "text_only") if decided_post else "text_only",
+                    "post_format": getattr(decided_post, "post_format", None) if decided_post else None,
+                },
+            )
+        except Exception as fb_exc:
+            logger.debug(f"Feedback event skipped on {decision}: {fb_exc}")
+
         # Best-effort update of Slack message to show decision and remove buttons
         try:
             from app.models.slack import SlackApprovalMessage, SlackIntegration
@@ -368,6 +394,34 @@ def decide_approval(
             {"id": approval_record.post_id},
         )
         db.commit()
+        try:
+            from app.models.feedback import PostFeedbackEvent
+            from app.services.format_selector import record_feedback_event
+
+            exp_post = db.query(Post).filter(Post.id == approval_record.post_id).first()
+            already_logged = (
+                db.query(PostFeedbackEvent.id)
+                .filter(
+                    PostFeedbackEvent.post_id == approval_record.post_id,
+                    PostFeedbackEvent.event_type == "expired",
+                )
+                .first()
+            )
+            if exp_post and not already_logged:
+                record_feedback_event(
+                    db,
+                    user_id=str(exp_post.user_id),
+                    post_id=exp_post.id,
+                    event_type="expired",
+                    channel="system",
+                    decision_log_id=getattr(exp_post, "format_decision_id", None),
+                    payload={
+                        "media_format": getattr(exp_post, "media_format", None) or "text_only",
+                        "post_format": getattr(exp_post, "post_format", None),
+                    },
+                )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail={"code": "expired", "message": "Approval deadline has passed"},

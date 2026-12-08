@@ -160,16 +160,9 @@ export function PostQuickView({
             <div className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
               {/* Author Row */}
               <div className="flex items-center gap-3">
-                {post.has_image !== false && (
-                  <div className="size-10 rounded-full border border-border bg-muted overflow-hidden shrink-0">
-                    <PostThumbnail
-                      postId={post.id}
-                      alt={post.topic_title}
-                      width={240}
-                      className="size-full object-cover rounded-full"
-                    />
-                  </div>
-                )}
+                <div className="size-10 rounded-full border border-border bg-muted shrink-0 flex items-center justify-center text-xs font-semibold text-muted-foreground">
+                  AP
+                </div>
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs font-semibold text-foreground">
@@ -193,17 +186,16 @@ export function PostQuickView({
                 {post.caption_preview || "No caption text generated for this draft."}
               </div>
 
-              {/* Companion Image Thumbnail */}
-              {post.has_image !== false && (
-                <div className="rounded-lg overflow-hidden border border-border bg-muted/40 aspect-video w-full max-h-56">
-                  <PostThumbnail
-                    postId={post.id}
-                    alt={post.topic_title}
-                    width={480}
-                    className="size-full object-cover"
-                  />
-                </div>
-              )}
+              {/* Companion Image Preview */}
+              <div className="rounded-lg overflow-hidden border border-border bg-muted/40 aspect-square w-full max-w-[320px]">
+                <PostThumbnail
+                  postId={post.id}
+                  alt={post.image_alt_text || post.topic_title}
+                  imageUrl={post.image_url || post.thumb_url}
+                  imageStatus={post.image_status}
+                  className="size-full object-cover"
+                />
+              </div>
             </div>
           </div>
         </div>

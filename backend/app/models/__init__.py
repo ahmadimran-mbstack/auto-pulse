@@ -9,6 +9,7 @@ from app.models.plan import Plan
 from app.models.usage import LLMCallLog, SpendAlert
 from app.models.image_log import ImageGenerationLog
 from app.models.admin import AdminAuditLog, DeletedAccount, EmailLog
+from app.models.feedback import FormatDecisionLog, PostFeedbackEvent
 from app.models.support import SupportTicket, SupportTicketMessage
 from app.models.customization import (
     CustomizationDocument,
@@ -40,6 +41,8 @@ __all__ = [
     "AdminAuditLog",
     "DeletedAccount",
     "EmailLog",
+    "FormatDecisionLog",
+    "PostFeedbackEvent",
     "SupportTicket",
     "SupportTicketMessage",
     "CustomizationDocument",

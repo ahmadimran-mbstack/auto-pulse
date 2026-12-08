@@ -124,6 +124,13 @@ def _to_run_response(db: Session, run: TestLabRun) -> TestLabRunResponse:
                 if pub and pub.external_id
                 else None
             )
+            from app.services.post_images import (
+                get_post_image_urls,
+                normalize_image_status,
+                reconcile_stale_image,
+            )
+            reconcile_stale_image(post)
+            img_urls = get_post_image_urls(post)
             preview = TestLabPostPreview(
                 id=str(post.id),
                 status=post.status,
@@ -133,6 +140,11 @@ def _to_run_response(db: Session, run: TestLabRun) -> TestLabRunResponse:
                 first_comment=spec.get("first_comment") if isinstance(spec, dict) else None,
                 approval_decision=approval.decision if approval else None,
                 external_url=ext_url,
+                image_url=img_urls["image_url"],
+                thumb_url=img_urls["thumb_url"],
+                image_status=normalize_image_status(post.image_status),
+                image_alt_text=post.image_alt_text,
+                brand_warning=spec.get("brand_warning") if isinstance(spec, dict) else None,
             )
 
     parsed_events = [TestLabEvent.model_validate(e) for e in (run.events or [])]
@@ -142,6 +154,7 @@ def _to_run_response(db: Session, run: TestLabRun) -> TestLabRunResponse:
         status=run.status,
         topic_hint=run.topic_hint,
         dry_run=run.dry_run,
+        generate_image=bool(getattr(run, "include_image", False)),
         generate_at=run.generate_at,
         approve_at=run.approve_at,
         upload_at=run.upload_at,
@@ -262,11 +275,17 @@ def create_run(
             },
         )
 
+    include_image = (
+        bool(payload.generate_image)
+        if payload.generate_image is not None
+        else settings.TEST_LAB_GENERATE_IMAGE_DEFAULT
+    )
     run = TestLabRun(
         user_id=user_id,
         status="scheduled",
         topic_hint=payload.topic_hint.strip() if payload.topic_hint else None,
         dry_run=payload.dry_run,
+        include_image=include_image,
         generate_at=gen_at,
         approve_at=app_at,
         upload_at=upl_at,
@@ -522,6 +541,46 @@ def execute_generate_step(db: Session, run: TestLabRun, started_at: datetime.dat
         run.generate_finished_at = datetime.datetime.now(datetime.timezone.utc)
         _append_event(run, "generate", "completed", f"Generated draft: {post.topic_title}", delay)
         db.commit()
+
+        if getattr(run, "include_image", False):
+            from app.services.post_images import (
+                IMAGE_READY_STATUSES,
+                IMAGE_STATUS_GENERATING,
+                attach_image_to_post,
+            )
+            batch_cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+            recent_test_images = (
+                db.query(Post)
+                .filter(
+                    Post.user_id == run.user_id,
+                    Post.is_test.is_(True),
+                    Post.created_at >= batch_cutoff,
+                    Post.image_status.in_(list(IMAGE_READY_STATUSES) + [IMAGE_STATUS_GENERATING]),
+                )
+                .count()
+            )
+            if recent_test_images >= settings.TEST_LAB_MAX_IMAGES_PER_BATCH:
+                _append_event(
+                    run,
+                    "image",
+                    "skipped",
+                    f"Skipped image (batch limit of {settings.TEST_LAB_MAX_IMAGES_PER_BATCH} reached).",
+                    delay,
+                )
+                db.commit()
+            else:
+                img_res = attach_image_to_post(
+                    post,
+                    headline=(post.image_spec or {}).get("headline") if isinstance(post.image_spec, dict) else None,
+                )
+                _append_event(
+                    run,
+                    "image",
+                    "completed" if img_res.get("image_status") != "failed" else "failed",
+                    f"Test Lab image status: {img_res.get('image_status')}",
+                    delay,
+                )
+                db.commit()
     except Exception as exc:
         import traceback
         stack_str = traceback.format_exc(limit=5)

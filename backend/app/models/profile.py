@@ -1,6 +1,6 @@
 import datetime
 from typing import List, Optional
-from sqlalchemy import Boolean, CheckConstraint, DateTime, SmallInteger, Text, Time, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, JSON, SmallInteger, Text, Time, func, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.session import Base
@@ -40,6 +40,45 @@ class Profile(Base):
     brand_accent_hex: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     brand_logo_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     brand_logo_thumb_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Personal headshot, kept separate from the brand logo
+    profile_photo_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    profile_photo_thumb_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Consent and author-photo usage for personal posts
+    profile_photo_consent_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    profile_photo_consent_version: Mapped[Optional[int]] = mapped_column(
+        SmallInteger, nullable=True
+    )
+    profile_photo_short_side_px: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True
+    )
+    use_profile_photo_in_posts: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    # "real_cutout" | "character_avatar" | "ai_scene"
+    profile_photo_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="real_cutout"
+    )
+    profile_photo_character_consent_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    profile_photo_character_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    profile_photo_character_style: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    profile_photo_character_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    profile_photo_scene_consent_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    profile_photo_scene_key: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    profile_photo_scene_style: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    profile_photo_scene_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    profile_photo_scene_face_box: Mapped[Optional[dict]] = mapped_column(
+        JSON, nullable=True
+    )
 
     # Delivery and schedule settings
     timezone: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

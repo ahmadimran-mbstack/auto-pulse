@@ -33,6 +33,10 @@ DEFAULT_ICON = "check-circle"
 
 SAFE_MARGIN = 60
 RIGHT_TEXT_MAX_X = 640
+CHARACTER_HEADLINE_ZONE = (SAFE_MARGIN, 182, 610, 920)
+CHARACTER_ILLUSTRATION_ZONE = (645, 220, 1025, 920)
+BRAND_LOGO_ZONE = (SAFE_MARGIN, 54, 280, 126)
+BRAND_DOMAIN_ZONE = (0, 972, OUTPUT_SIZE_PX, 1026)
 
 
 def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
@@ -274,6 +278,7 @@ def compose_post_image(
     brand_kit: Dict[str, Any],
     illustration_path: Optional[str] = None,
     output_path: Optional[str | Path] = None,
+    character_layout: bool = False,
 ) -> bytes:
     """Compose a 1080x1080 brand-styled LinkedIn post PNG and return PNG bytes."""
     headline = str(content.get("headline") or "").strip()
@@ -319,18 +324,19 @@ def compose_post_image(
     _draw_corner_shards(canvas, primary_rgb)
 
     # 2. Header: logo (max 72px high) + brand name
-    header_x = SAFE_MARGIN
-    header_y = 54
+    header_x, header_y = BRAND_LOGO_ZONE[:2]
     logo_drawn = False
     if logo_path and Path(logo_path).exists():
         try:
             with Image.open(logo_path) as raw_logo:
                 logo_img = raw_logo.convert("RGBA")
-            scale = min(72.0 / max(1, logo_img.height), 220.0 / max(1, logo_img.width))
+            logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]
+            logo_max_w = BRAND_LOGO_ZONE[2] - BRAND_LOGO_ZONE[0]
+            scale = min(logo_max_h / max(1, logo_img.height), logo_max_w / max(1, logo_img.width))
             lw = max(1, int(round(logo_img.width * scale)))
             lh = max(1, int(round(logo_img.height * scale)))
             logo_img = logo_img.resize((lw, lh), Image.Resampling.LANCZOS)
-            canvas.alpha_composite(logo_img, (header_x, header_y + (72 - lh) // 2))
+            canvas.alpha_composite(logo_img, (header_x, header_y + (logo_max_h - lh) // 2))
             header_x += lw + 18
             logo_drawn = True
         except Exception as exc:
@@ -340,12 +346,17 @@ def compose_post_image(
         brand_font = _load_font(FONT_HEAVY_PATH, 40 if logo_drawn else 44)
         bbox = draw.textbbox((0, 0), brand_name, font=brand_font)
         bh = bbox[3] - bbox[1]
-        draw.text((header_x, header_y + (72 - bh) // 2 - bbox[1]), brand_name, font=brand_font, fill=(255, 255, 255, 255))
+        logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]
+        draw.text((header_x, header_y + (logo_max_h - bh) // 2 - bbox[1]), brand_name, font=brand_font, fill=(255, 255, 255, 255))
 
     # 3. Headline (auto-fit 92px down to 56px, max 4 lines)
     is_headline_only = len(bullets) == 0
     headline_y = 280 if is_headline_only else 182
-    headline_max_w = 960
+    headline_max_w = (
+        CHARACTER_HEADLINE_ZONE[2] - CHARACTER_HEADLINE_ZONE[0]
+        if character_layout
+        else 960
+    )
     words = headline.split()
     hi_indices = _find_highlight_indices(words, highlight)
 
@@ -415,7 +426,11 @@ def compose_post_image(
                 ty += b_lh
 
     # 5. Illustration (layout a) or large icon fallback (layout b)
-    ill_box = (645, max(bar_y + 20, 440), 1025, 915)
+    ill_box = (
+        CHARACTER_ILLUSTRATION_ZONE
+        if character_layout
+        else (645, max(bar_y + 20, 440), 1025, 915)
+    )
     pasted = False
     if illustration_path:
         pasted = _paste_illustration(canvas, illustration_path, ill_box)
@@ -451,7 +466,7 @@ def compose_post_image(
         pill_w = max(240, dw + 84)
         pill_h = 54
         px1 = (OUTPUT_SIZE_PX - pill_w) // 2
-        py1 = 972
+        py1 = BRAND_DOMAIN_ZONE[1]
         px2 = px1 + pill_w
         py2 = py1 + pill_h
         draw.rounded_rectangle([px1, py1, px2, py2], radius=pill_h // 2, fill=(8, 12, 20, 255), outline=primary_rgb + (255,), width=3)

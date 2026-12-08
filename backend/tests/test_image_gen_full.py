@@ -20,7 +20,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.services.image_gen import calculate_cost_usd, generate_post_image
 from app.services.image_gen.config import TEST_CARDS_DIR, WORST_CASE_COST_USD
 from app.services.image_gen.fallback_card import draw_fallback_card, format_card_title
-from app.services.image_gen.overlay import apply_footer_overlay, post_mentions_business
+from app.services.image_gen.overlay import apply_footer_overlay, post_mentions_business, run_illustration_checks
 from app.services.image_gen.prompt_builder import is_post_too_vague
 
 SAMPLE_POST = (
@@ -257,3 +257,63 @@ def test_10_per_user_monthly_cap_blocks_one_user_not_another(tmp_path, monkeypat
     assert res_heavy["failure_reason"] == "budget_blocked"
     assert res_fresh["status"] == "ok"
     assert client.calls["count"] == 1
+
+
+def test_11_illustration_check_accepts_full_frame_character_on_transparent_background(tmp_path):
+    """A large character covering ~60% of the canvas is valid when the background is clear."""
+    img = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # ~60% of the canvas; corners stay transparent. The old area rule rejected this
+    # because transparent area was 39.3% (< 40%) and dark area was 60.7% (< 70%).
+    draw.ellipse([62, 62, 962, 962], fill=(15, 23, 42, 255))
+    path = tmp_path / "full_frame_character.png"
+    img.save(path)
+
+    ok, err = run_illustration_checks(str(path), expected_size=1024)
+    assert ok is True, err
+
+
+def test_12_illustration_check_rejects_light_opaque_background(tmp_path):
+    img = Image.new("RGB", (1024, 1024), (240, 245, 250))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([300, 300, 724, 724], fill=(15, 23, 42))
+    path = tmp_path / "light_background.png"
+    img.save(path)
+
+    ok, err = run_illustration_checks(str(path), expected_size=1024)
+    assert ok is False
+    assert "background_not_clear" in (err or "")
+
+
+def test_13_failed_character_attempt_logs_cost_once(tmp_path, monkeypatch):
+    """One failed API attempt must not be counted twice (attempt row + fallback row)."""
+    monkeypatch.setenv("IMAGE_LIVE", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-never-logged")
+    monkeypatch.setattr("app.services.image_gen.generator.GENERATED_IMAGES_DIR", tmp_path)
+    monkeypatch.setattr("app.services.image_gen.fallback_card.GENERATED_IMAGES_DIR", tmp_path)
+    monkeypatch.setattr("app.services.image_gen.prompt_builder.PROMPT_CACHE_DIR", tmp_path / "cache")
+
+    client = _fake_openai_client(usage={"input_tokens": 2500, "output_tokens": 500})
+    logged = []
+    with patch("app.services.image_gen.generator.log_image_event", side_effect=lambda r, db=None: logged.append(r)), \
+         patch("app.services.image_gen.generator.get_total_live_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_user_month_spend", return_value=0.0), \
+         patch("app.services.image_gen.generator.get_post_live_generation_count", return_value=0):
+        res = generate_post_image(
+            SAMPLE_POST,
+            "u13",
+            "test13_cost_once",
+            {"brand_name": "Northstar", "domain": "northstar.io", "primary": "#2F80FF", "secondary": "#60A5FA"},
+            "character",
+            character_description="a friendly tester",
+            max_attempts=1,
+            openai_client=client,
+        )
+
+    assert res["status"] == "fallback_layout"
+    assert res["cost_usd"] > 0
+    assert len(logged) == 2
+    assert logged[0]["status"] == "failed"
+    assert logged[1]["status"] == "fallback_layout"
+    assert logged[1]["cost_usd"] == 0.0
+    assert round(sum(r["cost_usd"] for r in logged), 6) == round(res["cost_usd"], 6)

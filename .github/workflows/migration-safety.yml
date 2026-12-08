@@ -1,0 +1,21 @@
+name: Migration safety
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend requirements
+        run: python -m pip install -r backend/requirements.txt
+      - name: Check migration graph
+        run: python scripts/check_migrations.py
+      - name: Test migration safety
+        run: python -m pytest backend/tests/test_migration_safety.py -q

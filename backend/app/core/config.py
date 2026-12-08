@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     # Feature flag for auto-generating branded poster images on pipeline posts
     AUTO_IMAGE_ENABLED: bool = False
 
+    # AI image generation settings (OpenAI Images API)
+    AI_IMAGE_ENABLED: bool = False
+    IMAGE_LIVE: bool = False
+    OPENAI_API_KEY: Optional[str] = None
+    OPENAI_IMAGE_MODEL: str = "gpt-image-1"
+    OPENAI_IMAGE_SIZE: str = "1024x1024"
+    OPENAI_IMAGE_QUALITY: str = "medium"
+
     # TEST_LAB_REMOVE: Development-only Test Lab feature flag and allowlist (defaults to False)
     ENABLE_TEST_LAB: bool = Field(
         default=False,
@@ -168,7 +176,7 @@ class Settings(BaseSettings):
     SLACK_REDIRECT_URI: Optional[str] = None
     SLACK_APP_TOKEN: Optional[str] = None
     SLACK_SIGNING_SECRET: Optional[str] = None
-    SLACK_SCOPES: str = "chat:write,im:write"
+    SLACK_SCOPES: str = "chat:write,im:write,files:write,files:read"
 
     # Customization module settings
     CUSTOMIZATION_ENABLED: bool = False
@@ -204,6 +212,10 @@ class Settings(BaseSettings):
     RETRIEVAL_EXEMPLARS_TOP_K: int = 3
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
     ENABLE_IMAGES: bool = True
+    PLAYGROUND_GENERATE_IMAGE_DEFAULT: bool = True
+    TEST_LAB_GENERATE_IMAGE_DEFAULT: bool = False
+    TEST_LAB_MAX_IMAGES_PER_BATCH: int = 3
+    IMAGE_STEP_TIMEOUT_SECONDS: int = 60
 
     @field_validator("STORAGE_BACKEND")
     @classmethod

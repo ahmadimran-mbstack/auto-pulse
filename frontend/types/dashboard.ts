@@ -33,6 +33,10 @@ export interface DashboardTodayPost {
   approval_send_at?: string | null;
   approval_channel?: "slack" | "email";
   has_image?: boolean;
+  image_url?: string | null;
+  thumb_url?: string | null;
+  image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_alt_text?: string | null;
 }
 
 export interface DashboardSchedule {
