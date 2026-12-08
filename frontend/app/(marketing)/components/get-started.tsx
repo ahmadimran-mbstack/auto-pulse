@@ -40,7 +40,7 @@ export function GetStarted() {
         <ScrollReveal stagger className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
           {/* Card 1: Step 01 - Navy / Blue / Ink */}
           <ScrollRevealItem className="h-full">
-            <div className="touch-disable-hover relative h-full min-h-0 lg:min-h-[520px] rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col justify-between transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
+            <div className="touch-disable-hover relative h-full min-h-0 rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
               {/* Navy, blue, and ice radial gradient over ink base */}
               <div
                 className="absolute inset-0 pointer-events-none"
@@ -92,13 +92,13 @@ export function GetStarted() {
                 <p className="text-[clamp(1.25rem,5vw,1.5rem)] lg:text-2xl font-normal tracking-tight text-[var(--lp-text-heading)]">
                   Connect your LinkedIn
                 </p>
-                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm">
+                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm lg:min-h-[70px]">
                   Authorize your profile securely with standard OAuth permissions. We never post without your explicit approval.
                 </p>
               </div>
 
               {/* Mockup 1: flush inside card on mobile, peeking out bottom on desktop */}
-              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-0 overflow-hidden mt-auto">
+              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-10 lg:mt-auto overflow-hidden">
                 <div className="touch-disable-hover bg-[var(--lp-surface-raised)]/90 border border-[var(--lp-border)] backdrop-blur-xl rounded-2xl p-4 lg:p-4.5 text-left transform translate-y-0 lg:translate-y-6 lg:group-hover:translate-y-3 transition-transform duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)]">
                   {/* Mockup header */}
                   <div className="flex items-center justify-between pb-3 border-b border-[var(--lp-border-hairline)]">
@@ -146,14 +146,8 @@ export function GetStarted() {
                     </div>
                   </div>
 
-                  {/* Tone pill & prompt sample */}
-                  <div className="pt-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-[var(--lp-text-muted)] font-normal">Tone</span>
-                      <span className="text-xs font-normal text-[var(--lp-ice)] bg-[var(--lp-surface)] border border-[var(--lp-border)] px-2 py-0.5 rounded-full">
-                        Direct and candid
-                      </span>
-                    </div>
+                  {/* Prompt sample */}
+                  <div className="pt-3">
                     <div className="p-2.5 rounded-xl bg-[var(--lp-surface)] border border-[var(--lp-border-hairline)] text-[11px] text-[var(--lp-text-body)] font-normal leading-relaxed">
                       Prompt: Focus on real engineering milestones and metrics with zero generic platitudes.
                     </div>
@@ -165,7 +159,7 @@ export function GetStarted() {
 
           {/* Card 2: Step 02 - Deep Navy / Blue */}
           <ScrollRevealItem className="h-full">
-            <div className="touch-disable-hover relative h-full min-h-0 lg:min-h-[520px] rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col justify-between transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
+            <div className="touch-disable-hover relative h-full min-h-0 rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
               {/* Deep Navy / Blue / Ice background gradient */}
               <div
                 className="absolute inset-0 pointer-events-none"
@@ -217,13 +211,13 @@ export function GetStarted() {
                 <p className="text-[clamp(1.25rem,5vw,1.5rem)] lg:text-2xl font-normal tracking-tight text-[var(--lp-text-heading)]">
                   Receive your morning draft
                 </p>
-                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm">
+                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm lg:min-h-[70px]">
                   AutoPulse researches trending discussions in your niche and delivers a polished draft to your inbox or Slack.
                 </p>
               </div>
 
               {/* Mockup 2: flush inside card on mobile, peeking out bottom on desktop */}
-              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-0 overflow-hidden mt-auto">
+              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-10 lg:mt-auto overflow-hidden">
                 <div className="touch-disable-hover bg-[var(--lp-surface-raised)]/90 border border-[var(--lp-border)] backdrop-blur-xl rounded-2xl p-4 lg:p-4.5 text-left transform translate-y-0 lg:translate-y-6 lg:group-hover:translate-y-3 transition-transform duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)]">
                   {/* Notification header */}
                   <div className="flex items-center justify-between pb-3 border-b border-[var(--lp-border-hairline)]">
@@ -268,7 +262,7 @@ export function GetStarted() {
 
           {/* Card 3: Step 03 - Ice / Blue / Navy */}
           <ScrollRevealItem className="h-full">
-            <div className="touch-disable-hover relative h-full min-h-0 lg:min-h-[520px] rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col justify-between transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
+            <div className="touch-disable-hover relative h-full min-h-0 rounded-3xl overflow-hidden group border border-[var(--lp-border)] hover:border-[var(--lp-border-hover)] bg-[var(--lp-surface)] shadow-[var(--lp-highlight-top)] flex flex-col transition-all duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)] lg:hover:-translate-y-0.5">
               {/* Ice into Navy background gradient */}
               <div
                 className="absolute inset-0 pointer-events-none"
@@ -320,13 +314,13 @@ export function GetStarted() {
                 <p className="text-[clamp(1.25rem,5vw,1.5rem)] lg:text-2xl font-normal tracking-tight text-[var(--lp-text-heading)]">
                   Approve and publish
                 </p>
-                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm">
+                <p className="text-[15px] lg:text-sm text-[var(--lp-text-body)] font-normal leading-relaxed max-w-sm lg:min-h-[70px]">
                   One tap verifies quality and schedules publication. AutoPulse posts directly to LinkedIn at peak engagement hours.
                 </p>
               </div>
 
               {/* Mockup 3: flush inside card on mobile, peeking out bottom on desktop */}
-              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-0 overflow-hidden mt-auto">
+              <div className="relative z-10 px-5 pt-5 pb-5 lg:px-6 lg:pt-6 lg:pb-10 lg:mt-auto overflow-hidden">
                 <div className="touch-disable-hover bg-[var(--lp-surface-raised)]/90 border border-[var(--lp-border)] backdrop-blur-xl rounded-2xl p-4 lg:p-4.5 text-left transform translate-y-0 lg:translate-y-6 lg:group-hover:translate-y-3 transition-transform duration-[350ms] ease-[cubic-bezier(0.22,1,0.36,1)]">
                   {/* Header: Ready to publish badge & AI-likeness score pill */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--lp-border-hairline)]">

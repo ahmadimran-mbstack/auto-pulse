@@ -259,9 +259,13 @@ function FeatureMockContent({
 function FeatureRowBlock({
   feature,
   isReversed,
+  isFirst,
+  isLast,
 }: {
   feature: FeatureItem;
   isReversed: boolean;
+  isFirst: boolean;
+  isLast: boolean;
 }) {
   const [activeRow, setActiveRow] = useState(0);
   const [progressKey, setProgressKey] = useState(0);
@@ -299,7 +303,9 @@ function FeatureRowBlock({
       {/* Feature row grid: panel first on mobile, alternating order on desktop */}
       <div
         id={`feature-${feature.id}`}
-        className={`scroll-mt-24 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-14 items-center py-8 first:pt-0 last:pb-0 lg:py-20 lg:first:pt-20 lg:last:pb-20 ${
+        className={`scroll-mt-24 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-14 items-center py-10 lg:py-20 ${
+          isFirst ? "pt-0 lg:pt-20" : ""
+        } ${isLast ? "pb-0 lg:pb-20" : ""} ${
           isReversed ? "lg:flex-row-reverse" : ""
         }`}
       >
@@ -490,6 +496,8 @@ export function FeatureRows() {
             key={feature.id}
             feature={feature}
             isReversed={index % 2 === 1}
+            isFirst={index === 0}
+            isLast={index === features.length - 1}
           />
         ))}
       </div>

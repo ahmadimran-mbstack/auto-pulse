@@ -259,7 +259,6 @@ export function ConnectionsClient({ user }: ConnectionsClientProps) {
   };
 
   const isSlackConnected = slackStatus?.status === "connected";
-  const isSlackDisconnected = slackStatus?.status === "disconnected";
   const isSlackApprovalEnabled =
     profile?.approval?.slack?.enabled ?? profile?.slack_approval_enabled ?? false;
 
@@ -269,45 +268,6 @@ export function ConnectionsClient({ user }: ConnectionsClientProps) {
         title="Connections"
         description="Manage your connected social platforms, review channels, and automated publishing profiles."
       />
-
-      {/* Disconnected Slack Warning Banner */}
-      {isSlackDisconnected && (
-        <div
-          role="alert"
-          className="p-4 rounded-lg border border-border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-3">
-            <div className="size-8 rounded-md bg-muted flex items-center justify-center shrink-0">
-              <AlertCircleIcon className="size-4 text-primary" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-foreground">
-                Slack disconnected. Approvals are going to your email.
-              </p>
-              {slackStatus?.last_error && (
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Reason: {slackStatus.last_error}
-                </p>
-              )}
-            </div>
-          </div>
-          <Button
-            size="sm"
-            onClick={handleStartSlackOAuth}
-            disabled={isStartingSlackOAuth}
-            className="shrink-0"
-          >
-            {isStartingSlackOAuth ? (
-              <>
-                <Loader2Icon className="size-3.5 animate-spin mr-1.5" />
-                Connecting...
-              </>
-            ) : (
-              "Reconnect"
-            )}
-          </Button>
-        </div>
-      )}
 
       {/* Section: Connected Platforms (One shadcn Card per platform) */}
       <Section
@@ -320,34 +280,13 @@ export function ConnectionsClient({ user }: ConnectionsClientProps) {
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <PlatformLabel platform="slack" size="md" />
-                {isSlackConnected && (
-                  <Badge variant="outline" className="border-status-success-fg/30 bg-status-success-bg text-status-success-fg gap-1 text-xs">
-                    <CheckIcon className="size-3" />
-                    <span>Connected</span>
-                  </Badge>
-                )}
-                {isSlackDisconnected && (
-                  <Badge variant="destructive" className="gap-1 text-xs">
-                    <AlertCircleIcon className="size-3" />
-                    <span>Disconnected</span>
-                  </Badge>
-                )}
-                {!isSlackConnected && !isSlackDisconnected && (
-                  <Badge variant="outline" className="text-muted-foreground text-xs">
-                    Not connected
-                  </Badge>
-                )}
+                <Badge variant={isSlackConnected ? "published" : "neutral"}>
+                  {isSlackConnected && <CheckIcon className="size-3 mr-1" />}
+                  <span>{isSlackConnected ? "Connected" : "Not connected"}</span>
+                </Badge>
               </div>
 
-              {/* State 1: Not connected */}
-              {!isSlackConnected && !isSlackDisconnected && (
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  Approve posts from a Slack message.
-                </p>
-              )}
-
-              {/* State 2: Connected */}
-              {isSlackConnected && (
+              {isSlackConnected ? (
                 <div className="space-y-1.5">
                   <p className="text-sm font-medium text-foreground truncate">
                     Workspace:{" "}
@@ -359,15 +298,13 @@ export function ConnectionsClient({ user }: ConnectionsClientProps) {
                     Approval messages arrive as a direct message from AutoPulse.
                   </p>
                 </div>
-              )}
-
-              {/* State 3: Disconnected */}
-              {isSlackDisconnected && (
+              ) : (
                 <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-foreground">
+                    Slack Workspace
+                  </p>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    {slackStatus?.last_error
-                      ? `Reason: ${slackStatus.last_error}`
-                      : "Slack token was revoked or expired. Reconnect to resume receiving approval messages."}
+                    Connect your Slack workspace to approve posts from a Slack message.
                   </p>
                 </div>
               )}
@@ -385,59 +322,46 @@ export function ConnectionsClient({ user }: ConnectionsClientProps) {
                 </div>
               ) : (
                 <>
-              {!isSlackConnected && !isSlackDisconnected && (
-                <Button
-                  size="sm"
-                  onClick={handleStartSlackOAuth}
-                  disabled={isStartingSlackOAuth}
-                >
-                  {isStartingSlackOAuth ? (
-                    <Loader2Icon className="size-3.5 animate-spin mr-1.5" />
-                  ) : null}
-                  <span>Connect Slack</span>
-                </Button>
-              )}
+                  {!isSlackConnected && (
+                    <Button
+                      size="sm"
+                      onClick={handleStartSlackOAuth}
+                      disabled={isStartingSlackOAuth}
+                    >
+                      {isStartingSlackOAuth ? (
+                        <Loader2Icon className="size-3.5 animate-spin mr-1.5" />
+                      ) : null}
+                      <span>Connect Slack</span>
+                    </Button>
+                  )}
 
-              {isSlackConnected && (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={handleSendSlackTest}
-                    disabled={isSendingSlackTest}
-                    className="gap-1.5"
-                  >
-                    {isSendingSlackTest ? (
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                    ) : (
-                      <SendIcon className="size-3.5" />
-                    )}
-                    <span>Send test message</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setShowSlackDisconnectDialog(true)}
-                    disabled={disconnectSlackMutation.isPending}
-                    className="text-destructive hover:bg-destructive/10"
-                  >
-                    Disconnect
-                  </Button>
-                </>
-              )}
-
-              {isSlackDisconnected && (
-                <Button
-                  size="sm"
-                  onClick={handleStartSlackOAuth}
-                  disabled={isStartingSlackOAuth}
-                >
-                  {isStartingSlackOAuth ? (
-                    <Loader2Icon className="size-3.5 animate-spin mr-1.5" />
-                  ) : null}
-                  <span>Reconnect</span>
-                </Button>
-              )}
+                  {isSlackConnected && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleSendSlackTest}
+                        disabled={isSendingSlackTest}
+                        className="gap-1.5"
+                      >
+                        {isSendingSlackTest ? (
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                        ) : (
+                          <SendIcon className="size-3.5" />
+                        )}
+                        <span>Send test message</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowSlackDisconnectDialog(true)}
+                        disabled={disconnectSlackMutation.isPending}
+                        className="text-destructive hover:bg-destructive/10"
+                      >
+                        Disconnect
+                      </Button>
+                    </>
+                  )}
                 </>
               )}
             </div>

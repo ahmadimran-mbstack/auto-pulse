@@ -108,6 +108,36 @@ def _enforce_docs_plan_gate(db: Session, user_id: str, incoming_tokens: int = 0)
             )
 
 
+@router.get("/demo-videos/{demo_id}", response_model=DownloadUrlResponse)
+def get_demo_video_url(
+    demo_id: str,
+    user: User = Depends(current_user),
+) -> DownloadUrlResponse:
+    storage_key = {
+        "playground": "demo-videos/playground.webm",
+        "customize": "demo-videos/customize.webm",
+    }.get(demo_id)
+    if storage_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "not_found", "message": "Demo video not found."},
+        )
+
+    expires_in = 3600
+    url = get_storage_backend().presigned_get(
+        storage_key, expires_in=expires_in, filename=f"{demo_id}.webm", inline=True
+    )
+    if url is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "demo_video_unavailable", "message": "Demo video playback is unavailable."},
+        )
+    return DownloadUrlResponse(
+        url=url,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=expires_in),
+    )
+
+
 @router.get("", response_model=CustomizationOverview)
 def get_customization_overview(
     user: User = Depends(require_customization_enabled),

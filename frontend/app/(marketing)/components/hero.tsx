@@ -32,7 +32,7 @@ export function Hero() {
 
   return (
     <section
-      className="relative overflow-hidden bg-[var(--lp-navy-deep)] text-[var(--lp-text-heading)] min-h-screen flex flex-col justify-end pt-20 pb-8 sm:pb-10 md:pb-12"
+      className="relative overflow-hidden bg-[var(--lp-navy-deep)] text-[var(--lp-text-heading)] min-h-[100svh] sm:min-h-screen flex flex-col justify-end pt-20 pb-10 md:pb-12"
     >
       {/* WebGL gradient blinds background with smooth bottom fade */}
       <div
