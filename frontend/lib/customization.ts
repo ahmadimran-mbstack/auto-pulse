@@ -57,6 +57,11 @@ export async function getCustomizationOverview(): Promise<CustomizationOverview>
   return apiCall<CustomizationOverview>("/customization");
 }
 
+export async function getDemoVideoUrl(demoId: "playground" | "customize"): Promise<string> {
+  const response = await apiCall<{ url: string }>(`/customization/demo-videos/${demoId}`);
+  return response.url;
+}
+
 export async function listCustomizationDocuments(kind?: DocumentKind): Promise<DocumentSummary[]> {
   const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
   return apiCall<DocumentSummary[]>(`/customization/documents${qs}`);

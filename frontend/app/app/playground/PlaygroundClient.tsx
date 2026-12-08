@@ -46,6 +46,7 @@ import { AppTabsList, AppTabsTrigger } from "@/components/app/AppTabs";
 import { PageContainer } from "@/components/app/PageContainer";
 import { PageHeader } from "@/components/app/PageHeader";
 import { StatusBadge } from "@/components/app/StatusBadge";
+import { DemoVideoButton } from "@/components/app/DemoVideoButton";
 import { RichPostEditor } from "./components/RichPostEditor";
 import { AgentPlayground } from "./components/AgentPlayground";
 import { PlatformLabel } from "@/components/app/PlatformLabel";
@@ -540,26 +541,29 @@ export function PlaygroundClient({ user }: PlaygroundClientProps) {
         title="Playground"
         description="Test multi-agent post generation with live activity, or draft and publish directly to LinkedIn."
         actions={
-          isStatusLoading ? (
-            <Skeleton className="h-6 w-32 rounded-full" />
-          ) : statusData?.connected ? (
-            <StatusBadge
-              status="connected"
-              label={
-                statusData.account_name
-                  ? `Connected: ${statusData.account_name}`
-                  : "Connected"
-              }
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowConnectDialog(true)}
-              className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <StatusBadge status="disconnected" label="Not connected" />
-            </button>
-          )
+          <>
+            <DemoVideoButton demoId="playground" title="Playground" />
+            {isStatusLoading ? (
+              <Skeleton className="h-6 w-32 rounded-full" />
+            ) : statusData?.connected ? (
+              <StatusBadge
+                status="connected"
+                label={
+                  statusData.account_name
+                    ? `Connected: ${statusData.account_name}`
+                    : "Connected"
+                }
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowConnectDialog(true)}
+                className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <StatusBadge status="disconnected" label="Not connected" />
+              </button>
+            )}
+          </>
         }
       />
 

@@ -59,6 +59,13 @@ export class ApiClientError extends Error {
 // Clears the in-memory cached token on sign out or invalidation
 export function clearCachedToken(): void {
   tokenCache.clear();
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem("autopulse_session_hint");
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 // Lightweight connection/reconnecting indicator for transient auth or backend errors

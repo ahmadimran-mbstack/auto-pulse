@@ -21,6 +21,7 @@ import { AppTabsList, AppTabsTrigger } from "@/components/app/AppTabs";
 import { PageContainer } from "@/components/app/PageContainer";
 import { PageHeader } from "@/components/app/PageHeader";
 import { StatusBadge } from "@/components/app/StatusBadge";
+import { DemoVideoButton } from "@/components/app/DemoVideoButton";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -320,6 +321,7 @@ export function CustomizeClient() {
         }
         actions={
           <>
+            <DemoVideoButton demoId="customize" title="Customize" />
             <Button
               type="button"
               variant="outline"
