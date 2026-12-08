@@ -1,11 +1,13 @@
 """Pillow 1080x1080 brand-kit layout composer for AutoPulse post images."""
 
+import hashlib
 import io
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from app.services.image_gen.brand_kit import DEFAULT_PRIMARY_HEX, lighten_hex, normalize_hex
 from app.services.image_gen.config import OUTPUT_SIZE_PX
@@ -146,11 +148,41 @@ def _draw_gradient_polygon(
     canvas.alpha_composite(grad, (min_x, min_y))
 
 
-def _draw_corner_shards(canvas: Image.Image, primary_rgb: Tuple[int, int, int]) -> None:
+CORNER_STYLES: Tuple[str, ...] = (
+    "angular_shards",
+    "glow_blobs",
+    "line_brackets",
+    "dot_grid",
+    "diagonal_stripes",
+    "rounded_arcs",
+    "layered_chevrons",
+)
+_LAST_CORNER_STYLE_BY_USER: Dict[str, str] = {}
+
+
+def select_corner_style(
+    post_id: str,
+    user_id: str = "default",
+    previous_style: Optional[str] = None,
+) -> str:
+    """Deterministically pick one of 7 corner styles per post_id without repeating previous_style."""
+    prev = previous_style if previous_style is not None else _LAST_CORNER_STYLE_BY_USER.get(user_id)
+    candidates = [s for s in CORNER_STYLES if s != prev] or list(CORNER_STYLES)
+    digest = hashlib.sha256(str(post_id or "default").encode("utf-8")).hexdigest()
+    chosen = candidates[int(digest[:8], 16) % len(candidates)]
+    _LAST_CORNER_STYLE_BY_USER[user_id] = chosen
+    return chosen
+
+
+def _draw_corner_shards(
+    canvas: Image.Image,
+    primary_rgb: Tuple[int, int, int],
+    secondary_rgb: Optional[Tuple[int, int, int]] = None,
+) -> None:
     """Draw low-poly angular shards in top-right and bottom-left corners only."""
     dark = _darken_rgb(primary_rgb, 0.58)
     mid = primary_rgb
-    bright = _lighten_rgb(primary_rgb, 0.25)
+    bright = secondary_rgb or _lighten_rgb(primary_rgb, 0.25)
 
     # Top-right corner shards (never touching headline area below y=220 or left of x=820)
     _draw_gradient_polygon(canvas, [(890, 0), (1080, 0), (1080, 210)], dark, mid)
@@ -161,6 +193,69 @@ def _draw_corner_shards(canvas: Image.Image, primary_rgb: Tuple[int, int, int]) 
     _draw_gradient_polygon(canvas, [(0, 880), (140, 1080), (0, 1080)], mid, dark)
     _draw_gradient_polygon(canvas, [(0, 950), (195, 1080), (85, 920)], bright, mid)
     _draw_gradient_polygon(canvas, [(75, 1015), (225, 1080), (125, 1080)], dark, bright)
+
+
+def _draw_corners(
+    canvas: Image.Image,
+    style: str,
+    primary_rgb: Tuple[int, int, int],
+    secondary_rgb: Tuple[int, int, int],
+) -> None:
+    """Draw one of 7 distinct corner accents in brand primary/secondary colors."""
+    if style == "angular_shards":
+        _draw_corner_shards(canvas, primary_rgb, secondary_rgb)
+        return
+
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+
+    if style == "glow_blobs":
+        odraw.ellipse([860, -90, 1170, 220], fill=primary_rgb + (135,))
+        odraw.ellipse([930, -30, 1140, 160], fill=secondary_rgb + (145,))
+        odraw.ellipse([-90, 860, 220, 1170], fill=primary_rgb + (135,))
+        odraw.ellipse([-30, 920, 160, 1130], fill=secondary_rgb + (145,))
+        overlay = overlay.filter(ImageFilter.GaussianBlur(22))
+        canvas.alpha_composite(overlay)
+        return
+
+    if style == "line_brackets":
+        odraw.line([(900, 36), (1044, 36), (1044, 180)], fill=primary_rgb + (235,), width=6)
+        odraw.line([(940, 60), (1020, 60), (1020, 140)], fill=secondary_rgb + (200,), width=3)
+        odraw.line([(36, 900), (36, 1044), (180, 1044)], fill=primary_rgb + (235,), width=6)
+        odraw.line([(60, 940), (60, 1020), (140, 1020)], fill=secondary_rgb + (200,), width=3)
+    elif style == "dot_grid":
+        for row in range(4):
+            for col in range(4):
+                if row + col > 4:
+                    continue
+                alpha = max(70, 230 - (row + col) * 35)
+                col_rgb = primary_rgb if (row + col) % 2 == 0 else secondary_rgb
+                rx = 1044 - col * 34
+                ry = 36 + row * 34
+                odraw.ellipse([rx - 6, ry - 6, rx + 6, ry + 6], fill=col_rgb + (alpha,))
+                lx = 36 + col * 34
+                ly = 1044 - row * 34
+                odraw.ellipse([lx - 6, ly - 6, lx + 6, ly + 6], fill=col_rgb + (alpha,))
+    elif style == "diagonal_stripes":
+        for idx, offset in enumerate((0, 46, 92)):
+            c = primary_rgb if idx % 2 == 0 else secondary_rgb
+            a = 210 - idx * 35
+            odraw.polygon([(920 + offset, 0), (948 + offset, 0), (1080, 132 - offset), (1080, 160 - offset)], fill=c + (a,))
+            odraw.polygon([(0, 920 + offset), (0, 948 + offset), (132 - offset, 1080), (160 - offset, 1080)], fill=c + (a,))
+    elif style == "rounded_arcs":
+        for idx, r in enumerate((195, 145, 95)):
+            c = primary_rgb if idx % 2 == 0 else secondary_rgb
+            w = 7 - idx * 2
+            odraw.arc([1080 - r, -r, 1080 + r, r], start=90, end=180, fill=c + (225,), width=w)
+            odraw.arc([-r, 1080 - r, r, 1080 + r], start=270, end=360, fill=c + (225,), width=w)
+    else:  # layered_chevrons
+        for idx, step in enumerate((0, 38, 76)):
+            c = primary_rgb if idx % 2 == 0 else secondary_rgb
+            a = 230 - idx * 35
+            odraw.line([(915 + step, 24), (1056, 24), (1056, 165 - step)], fill=c + (a,), width=6 - idx)
+            odraw.line([(24, 915 + step), (24, 1056), (165 - step, 1056)], fill=c + (a,), width=6 - idx)
+
+    canvas.alpha_composite(overlay)
 
 
 def _load_tinted_icon(icon_name: str, size_px: int, tint_rgb: Tuple[int, int, int]) -> Image.Image:
@@ -273,6 +368,12 @@ def _paste_illustration(canvas: Image.Image, illustration_path: str, box: Tuple[
         return False
 
 
+def _clean_punctuation_spaces(text: str) -> str:
+    """Remove stray spaces before punctuation (e.g. 'Voice ?' -> 'Voice?')."""
+    cleaned = " ".join((text or "").split())
+    return re.sub(r"\s+([?!.,:;])", r"\1", cleaned)
+
+
 def compose_post_image(
     content: Dict[str, Any],
     brand_kit: Dict[str, Any],
@@ -281,9 +382,12 @@ def compose_post_image(
     character_layout: bool = False,
 ) -> bytes:
     """Compose a 1080x1080 brand-styled LinkedIn post PNG and return PNG bytes."""
-    headline = str(content.get("headline") or "").strip()
-    highlight = str(content.get("highlight") or "").strip()
+    headline = _clean_punctuation_spaces(str(content.get("headline") or ""))
+    highlight = _clean_punctuation_spaces(str(content.get("highlight") or ""))
     bullets = list(content.get("bullets") or [])
+    if not bullets:
+        from app.services.image_gen.content_extractor import build_fallback_bullets
+        bullets = build_fallback_bullets(str(content.get("post_text") or headline), max_items=3)
 
     brand_name = str(brand_kit.get("brand_name") or "").strip()
     if brand_name.lower() in {"ai", "autopulse", "not provided", "none"}:
@@ -295,8 +399,10 @@ def compose_post_image(
     logo_path = brand_kit.get("logo_path")
     primary_hex = normalize_hex(brand_kit.get("primary")) or DEFAULT_PRIMARY_HEX
     primary_rgb = _hex_to_rgb(primary_hex)
+    secondary_hex = normalize_hex(brand_kit.get("secondary")) or lighten_hex(primary_hex, 0.25)
+    secondary_rgb = _hex_to_rgb(secondary_hex)
     text_accent_hex = ensure_contrast_on_black(
-        normalize_hex(brand_kit.get("secondary")) or lighten_hex(primary_hex, 0.25),
+        secondary_hex,
         min_ratio=4.5,
     )
     text_accent_rgb = _hex_to_rgb(text_accent_hex)
@@ -320,8 +426,16 @@ def compose_post_image(
     canvas = Image.new("RGBA", (OUTPUT_SIZE_PX, OUTPUT_SIZE_PX), (0, 0, 0, 255))
     draw = ImageDraw.Draw(canvas)
 
-    # 1. Corner shards (top-right and bottom-left; keep right lower area pure #000000)
-    _draw_corner_shards(canvas, primary_rgb)
+    # 1. Corner accents (1 of 7 distinct styles per post_id, never repeating previous user style)
+    corner_style = str(
+        brand_kit.get("corner_style")
+        or select_corner_style(
+            post_id=str(brand_kit.get("post_id") or headline or "default"),
+            user_id=str(brand_kit.get("user_id") or "default"),
+            previous_style=brand_kit.get("previous_corner_style"),
+        )
+    )
+    _draw_corners(canvas, corner_style, primary_rgb, secondary_rgb)
 
     # 2. Header: logo (max 72px high) + brand name
     header_x, header_y = BRAND_LOGO_ZONE[:2]
@@ -349,9 +463,13 @@ def compose_post_image(
         logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]
         draw.text((header_x, header_y + (logo_max_h - bh) // 2 - bbox[1]), brand_name, font=brand_font, fill=(255, 255, 255, 255))
 
-    # 3. Headline (auto-fit 92px down to 56px, max 4 lines)
+    # 3. Headline (auto-fit 92px down to 56px, max 4 lines; no reserved header space if logo & brand_name absent)
+    has_header = logo_drawn or bool(brand_name)
     is_headline_only = len(bullets) == 0
-    headline_y = 280 if is_headline_only else 182
+    if has_header:
+        headline_y = 280 if is_headline_only else 182
+    else:
+        headline_y = 160 if is_headline_only else 78
     headline_max_w = (
         CHARACTER_HEADLINE_ZONE[2] - CHARACTER_HEADLINE_ZONE[0]
         if character_layout
@@ -387,17 +505,21 @@ def compose_post_image(
             cur_x += wb[2] - wb[0]
         cur_y += line_h
 
-    # Accent divider bar under headline
-    bar_y = cur_y + 16
-    draw.rounded_rectangle([SAFE_MARGIN, bar_y, SAFE_MARGIN + 130, bar_y + 7], radius=3, fill=primary_rgb + (255,))
-
-    # 4. Bullets (if headline took 4 lines, cap at 3 bullets)
+    # 4. Bullets (no underline bar under headline; cap at 3 bullets if headline took 4 lines)
     max_bullets = 3 if len(wrapped_lines) >= 4 else 4
-    active_bullets = [b for b in bullets[:max_bullets] if isinstance(b, dict) and str(b.get("text") or "").strip()]
+    active_bullets = [
+        {
+            "icon": b.get("icon") or DEFAULT_ICON,
+            "text": _clean_punctuation_spaces(str(b.get("text") or "")),
+        }
+        for b in bullets[:max_bullets]
+        if isinstance(b, dict) and str(b.get("text") or "").strip()
+    ]
 
+    bottom_limit = 935 if domain else 995
     if active_bullets:
-        row_start_y = bar_y + 34
-        avail_h = 935 - row_start_y
+        row_start_y = cur_y + 30
+        avail_h = bottom_limit - row_start_y
         n_rows = len(active_bullets)
         circle_sz = 104 if n_rows <= 3 else 88
         row_step = min(132, max(circle_sz + 16, avail_h // max(1, n_rows)))
@@ -409,11 +531,11 @@ def compose_post_image(
         for i, b in enumerate(active_bullets):
             cy = row_start_y + i * row_step
             cx = SAFE_MARGIN
-            # Circle ring + dark fill
+            # Circle ring + dark brand fill
             draw.ellipse([cx, cy, cx + circle_sz, cy + circle_sz], fill=ring_fill, outline=primary_rgb + (255,), width=4)
-            # Tinted icon centered inside circle
+            # Brand-tinted icon centered inside circle
             icon_sz = int(circle_sz * 0.52)
-            icon_img = _load_tinted_icon(str(b.get("icon") or DEFAULT_ICON), icon_sz, (255, 255, 255))
+            icon_img = _load_tinted_icon(str(b.get("icon") or DEFAULT_ICON), icon_sz, text_accent_rgb)
             canvas.alpha_composite(icon_img, (cx + (circle_sz - icon_sz) // 2, cy + (circle_sz - icon_sz) // 2))
 
             # Bullet text (max 2 lines)
@@ -426,10 +548,11 @@ def compose_post_image(
                 ty += b_lh
 
     # 5. Illustration (layout a) or large icon fallback (layout b)
+    ill_bottom = 915 if domain else 975
     ill_box = (
         CHARACTER_ILLUSTRATION_ZONE
         if character_layout
-        else (645, max(bar_y + 20, 440), 1025, 915)
+        else (615, max(cur_y + 18, 410 if has_header else 330), 1035, ill_bottom)
     )
     pasted = False
     if illustration_path:

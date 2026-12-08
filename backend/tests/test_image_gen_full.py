@@ -310,10 +310,9 @@ def test_13_failed_character_attempt_logs_cost_once(tmp_path, monkeypatch):
             openai_client=client,
         )
 
-    assert res["status"] == "fallback_layout"
+    assert res["status"] == "failed"
+    assert res["image_path"] is None
     assert res["cost_usd"] > 0
-    assert len(logged) == 2
+    assert len(logged) == 1
     assert logged[0]["status"] == "failed"
-    assert logged[1]["status"] == "fallback_layout"
-    assert logged[1]["cost_usd"] == 0.0
     assert round(sum(r["cost_usd"] for r in logged), 6) == round(res["cost_usd"], 6)

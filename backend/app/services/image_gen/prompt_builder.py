@@ -132,14 +132,25 @@ def hex_to_color_name(hex_color: str) -> str:
     return best_name
 
 
-def build_illustration_prompt(subject: str, primary_hex: str) -> str:
-    """Build a flat-vector object illustration prompt on a transparent background."""
+def build_illustration_prompt(
+    subject: str,
+    primary_hex: str,
+    secondary_hex: Optional[str] = None,
+) -> str:
+    """Build a glossy 3D studio object illustration prompt on a transparent background."""
     clean_subj = " ".join((subject or "glowing lightbulb").strip().split())[:100]
-    color_name = hex_to_color_name(primary_hex)
+    primary_name = hex_to_color_name(primary_hex)
+    secondary_name = hex_to_color_name(secondary_hex) if secondary_hex else ""
+    if secondary_name and secondary_name != primary_name:
+        palette_phrase = f"{primary_name} and {secondary_name} accents with crisp white highlights"
+    else:
+        palette_phrase = f"{primary_name} accents with crisp white highlights"
+
     return (
-        f"A single clean flat-vector illustration of {clean_subj}, centered, with crisp geometric shapes "
-        f"and a limited brand palette of {color_name} and white. Transparent background. "
-        "No text, no logos, no watermarks, no people, no photorealism."
+        f"A single centered glossy 3D studio render of {clean_subj}, "
+        f"smooth volumetric 3D icon style with clean studio rim lighting, subtle soft glow, and {palette_phrase}. "
+        "Isolated object on a pure transparent background, high contrast for a dark canvas, clean composition with no clutter. "
+        "No text, no letters, no numbers, no logos, no watermarks, no realistic human faces."
     )
 
 
@@ -163,7 +174,11 @@ def compute_illustration_cache_key(
     model: str,
     quality: str,
     size: str,
+    secondary_color_name: str = "",
 ) -> str:
-    """Compute SHA-256 cache key of (subject, color_name, model, quality, size)."""
-    payload = f"{subject.strip().lower()}||{color_name.strip().lower()}||{model}||{quality}||{size}".encode("utf-8")
+    """Compute SHA-256 cache key of (version, subject, primary/secondary color_name, model, quality, size)."""
+    payload = (
+        f"3d_v2||{subject.strip().lower()}||{color_name.strip().lower()}||"
+        f"{secondary_color_name.strip().lower()}||{model}||{quality}||{size}"
+    ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
