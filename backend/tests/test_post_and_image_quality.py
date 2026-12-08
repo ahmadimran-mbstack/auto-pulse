@@ -24,6 +24,7 @@ from app.services.image_gen.content_extractor import (
 )
 from app.services.image_gen.generator import generate_post_image
 from app.services.image_gen.prompt_builder import (
+    build_character_illustration_prompt,
     build_illustration_prompt,
     compute_illustration_cache_key,
 )
@@ -127,11 +128,23 @@ def test_fetch_niche_search_results_uses_typed_topic_and_returns_sources():
 def test_illustration_prompt_3d_studio_and_cache_key():
     prompt = build_illustration_prompt("delivery rocket", "#10B981", secondary_hex="#F59E0B")
     assert "glossy 3D studio render" in prompt
+    assert "#10B981" in prompt
+    assert "#F59E0B" in prompt
     assert "transparent background" in prompt
     assert "No text" in prompt
 
-    k1 = compute_illustration_cache_key("rocket", "emerald green", "gpt-image-2.5-flare", "medium", "1024x1024", "amber")
-    k2 = compute_illustration_cache_key("rocket", "emerald green", "gpt-image-2.5-flare", "medium", "1024x1024", "blue")
+    char_prompt = build_character_illustration_prompt("founder pointing at chart", "#16A34A", secondary_hex="#4ADE80")
+    assert "#16A34A" in char_prompt
+    assert "#4ADE80" in char_prompt
+
+    k1 = compute_illustration_cache_key(
+        "rocket", "emerald green", "gpt-image-2.5-flare", "medium", "1024x1024", "amber",
+        primary_hex="#10B981", secondary_hex="#F59E0B",
+    )
+    k2 = compute_illustration_cache_key(
+        "rocket", "emerald green", "gpt-image-2.5-flare", "medium", "1024x1024", "amber",
+        primary_hex="#059669", secondary_hex="#F59E0B",
+    )
     assert k1 != k2
 
 

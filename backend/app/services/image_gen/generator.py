@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from app.services.image_gen.brand_kit import get_brand_kit
+from app.services.image_gen.brand_kit import get_brand_kit, normalize_hex
 from app.services.image_gen.composer import compose_post_image
 from app.services.image_gen.config import (
     BUDGET_CAP_USD,
@@ -588,9 +588,9 @@ def _generate_brand_layout_image(
         if not character_mode:
             return _failed_result(content, "missing_illustration_subject", 0.0, 1)
 
-    # 5. Cache check by hash of (version, subject, primary/secondary color_name, model, quality, size)
-    primary_hex = str(brand_kit.get("primary") or "#2F80FF")
-    secondary_hex = str(brand_kit.get("secondary") or "").strip()
+    # 5. Cache check by hash of (version, subject, brand colors/hex, model, quality, size)
+    primary_hex = normalize_hex(brand_kit.get("primary")) or "#2F80FF"
+    secondary_hex = normalize_hex(brand_kit.get("secondary")) or ""
     color_name = hex_to_color_name(primary_hex)
     secondary_color_name = hex_to_color_name(secondary_hex) if secondary_hex else ""
     cache_key = compute_illustration_cache_key(
@@ -600,6 +600,8 @@ def _generate_brand_layout_image(
         quality,
         size,
         secondary_color_name=secondary_color_name,
+        primary_hex=primary_hex,
+        secondary_hex=secondary_hex,
     )
     cached_ill = get_cached_prompt_image(cache_key)
     if cached_ill and not regenerate:
@@ -626,7 +628,7 @@ def _generate_brand_layout_image(
         client = OpenAI(api_key=api_key)
 
     ill_prompt = (
-        build_character_illustration_prompt(subject, primary_hex)
+        build_character_illustration_prompt(subject, primary_hex, secondary_hex=secondary_hex or None)
         if character_mode
         else build_illustration_prompt(subject, primary_hex, secondary_hex=secondary_hex or None)
     )
