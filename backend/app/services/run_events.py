@@ -47,12 +47,13 @@ class RunEventEmitter:
         user_id: str,
         session_factory: Optional[Callable[[], Any]] = None,
         batch_size: int = 4,
+        initial_seq: int = 0,
     ):
         self.run_id = uuid.UUID(str(run_id)) if run_id and str(run_id) != "none" else None
         self.user_id = user_id
         self.session_factory = session_factory
         self.batch_size = max(1, batch_size)
-        self._seq = 0
+        self._seq = max(0, int(initial_seq))
         self._buffer: List[RunEvent] = []
         self.total_write_ms: float = 0.0
         self.events_emitted: int = 0

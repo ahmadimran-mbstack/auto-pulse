@@ -216,6 +216,7 @@ class Settings(BaseSettings):
     TEST_LAB_GENERATE_IMAGE_DEFAULT: bool = False
     TEST_LAB_MAX_IMAGES_PER_BATCH: int = 3
     IMAGE_STEP_TIMEOUT_SECONDS: int = 60
+    PLAYGROUND_IMAGE_PENDING_TIMEOUT_SECONDS: int = 90
 
     @field_validator("STORAGE_BACKEND")
     @classmethod

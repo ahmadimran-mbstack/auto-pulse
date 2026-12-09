@@ -9,7 +9,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-from app.services.image_gen.brand_kit import DEFAULT_PRIMARY_HEX, lighten_hex, normalize_hex
+from app.services.image_gen.brand_kit import (
+    DEFAULT_PRIMARY_HEX,
+    lighten_hex,
+    normalize_hex,
+    resolve_brand_mark,
+)
 from app.services.image_gen.config import OUTPUT_SIZE_PX
 from app.services.image_gen.fallback_card import draw_fallback_card
 
@@ -37,7 +42,7 @@ SAFE_MARGIN = 60
 RIGHT_TEXT_MAX_X = 595
 CHARACTER_HEADLINE_ZONE = (SAFE_MARGIN, 182, 610, 920)
 CHARACTER_ILLUSTRATION_ZONE = (645, 220, 1025, 920)
-BRAND_LOGO_ZONE = (SAFE_MARGIN, 54, 280, 126)
+BRAND_LOGO_ZONE = (SAFE_MARGIN, 52, 320, 152)
 BRAND_DOMAIN_ZONE = (0, 972, OUTPUT_SIZE_PX, 1026)
 
 
@@ -389,14 +394,19 @@ def compose_post_image(
         from app.services.image_gen.content_extractor import build_fallback_bullets
         bullets = build_fallback_bullets(str(content.get("post_text") or headline), max_items=3)
 
-    brand_name = str(brand_kit.get("brand_name") or "").strip()
-    if brand_name.lower() in {"ai", "autopulse", "not provided", "none"}:
-        # Never show AutoPulse unless it's explicitly the user's own brand
-        if brand_name.lower() != "autopulse" or not brand_kit.get("allow_autopulse"):
-            brand_name = ""
+    mark = resolve_brand_mark(
+        brand_name=brand_kit.get("brand_name"),
+        logo_path=brand_kit.get("logo_path"),
+        logo_paths=brand_kit.get("logo_paths"),
+        logo_configured=brand_kit.get("logo_configured"),
+        allow_autopulse=bool(brand_kit.get("allow_autopulse")),
+    )
+    brand_name = "" if mark["logo_usable"] else mark["brand_name"]
+    logger.info(
+        f"[BRAND_MARK] post_id={brand_kit.get('post_id')} case={mark['case']} logo_path={mark['logo_path']}"
+    )
 
     domain = str(brand_kit.get("domain") or "").strip()
-    logo_path = brand_kit.get("logo_path")
     primary_hex = normalize_hex(brand_kit.get("primary")) or DEFAULT_PRIMARY_HEX
     primary_rgb = _hex_to_rgb(primary_hex)
     secondary_hex = normalize_hex(brand_kit.get("secondary")) or lighten_hex(primary_hex, 0.25)
@@ -437,27 +447,22 @@ def compose_post_image(
     )
     _draw_corners(canvas, corner_style, primary_rgb, secondary_rgb)
 
-    # 2. Header: logo (max 72px high) + brand name
+    # 2. Header: logo only, OR brand name only, OR nothing
     header_x, header_y = BRAND_LOGO_ZONE[:2]
     logo_drawn = False
-    if logo_path and Path(logo_path).exists():
-        try:
-            with Image.open(logo_path) as raw_logo:
-                logo_img = raw_logo.convert("RGBA")
-            logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]
-            logo_max_w = BRAND_LOGO_ZONE[2] - BRAND_LOGO_ZONE[0]
-            scale = min(logo_max_h / max(1, logo_img.height), logo_max_w / max(1, logo_img.width))
-            lw = max(1, int(round(logo_img.width * scale)))
-            lh = max(1, int(round(logo_img.height * scale)))
-            logo_img = logo_img.resize((lw, lh), Image.Resampling.LANCZOS)
-            canvas.alpha_composite(logo_img, (header_x, header_y + (logo_max_h - lh) // 2))
-            header_x += lw + 18
-            logo_drawn = True
-        except Exception as exc:
-            logger.warning(f"Could not render brand logo {logo_path}: {exc}")
-
-    if brand_name:
-        brand_font = _load_font(FONT_HEAVY_PATH, 40 if logo_drawn else 44)
+    if mark["logo_usable"] and mark["logo_image"] is not None:
+        logo_img = mark["logo_image"]
+        logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]
+        logo_max_w = BRAND_LOGO_ZONE[2] - BRAND_LOGO_ZONE[0]
+        scale = min(logo_max_h / max(1, logo_img.height), logo_max_w / max(1, logo_img.width))
+        lw = max(1, int(round(logo_img.width * scale)))
+        lh = max(1, int(round(logo_img.height * scale)))
+        logo_resized = logo_img.resize((lw, lh), Image.Resampling.LANCZOS)
+        canvas.alpha_composite(logo_resized, (header_x, header_y + (logo_max_h - lh) // 2))
+        logo_img.close()
+        logo_drawn = True
+    elif brand_name:
+        brand_font = _load_font(FONT_HEAVY_PATH, 44)
         bbox = draw.textbbox((0, 0), brand_name, font=brand_font)
         bh = bbox[3] - bbox[1]
         logo_max_h = BRAND_LOGO_ZONE[3] - BRAND_LOGO_ZONE[1]

@@ -161,6 +161,8 @@ def run_playground_pipeline_task(
                         gen_run.result = draft_res
 
                 if p_run:
+                    if isinstance(p_run.trace, dict) and "image_enabled" in p_run.trace:
+                        live_trace["image_enabled"] = p_run.trace["image_enabled"]
                     p_run.current_step = step_name
                     p_run.current_node = step_name
                     p_run.last_progress_at = now_utc
@@ -176,12 +178,35 @@ def run_playground_pipeline_task(
 
                 db.commit()
 
+            existing_max_seq = (
+                db.query(RunEvent.seq)
+                .filter(RunEvent.run_id == run_id)
+                .order_by(RunEvent.seq.desc())
+                .limit(1)
+                .scalar()
+                or 0
+            )
             emitter = RunEventEmitter(
                 run_id=str(run_id),
                 user_id=user_id,
                 session_factory=SessionLocal,
                 batch_size=4,
+                initial_seq=existing_max_seq,
             )
+            should_gen_image = (
+                settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT
+                if generate_image is None
+                else bool(generate_image)
+            )
+            if existing_max_seq == 0:
+                emitter.emit(
+                    "image_pending" if should_gen_image else "image_skipped",
+                    "Waiting to generate image" if should_gen_image else "Image generation off",
+                    agent="image",
+                    status="pending" if should_gen_image else "skipped",
+                    payload={"image_enabled": should_gen_image},
+                    flush_now=True,
+                )
 
             final_state = execute_pipeline(
                 user_id=user_id,
@@ -328,6 +353,8 @@ def run_playground_pipeline_task(
                 gen_run.internal_trace = internal_trace_val
 
             if p_run:
+                final_trace = dict(final_state.get("agent_trace") or {})
+                final_trace["image_enabled"] = should_gen_image
                 p_run.status = "succeeded"
                 p_run.current_step = "succeeded"
                 p_run.current_node = "succeeded"
@@ -336,21 +363,18 @@ def run_playground_pipeline_task(
                 p_run.round = final_state.get("round", 0)
                 p_run.result = final_state.get("draft")
                 p_run.best_draft = final_state.get("draft")
-                p_run.trace = final_state.get("agent_trace")
+                p_run.trace = final_trace
                 p_run.internal_trace = internal_trace_val
 
             # Save the generated post as a draft linked to this run
             post = _save_playground_draft_post(db, gen_run, user_id, final_state.get("draft"), final_state)
+            if should_gen_image and post is not None:
+                post.image_status = "generating"
 
             db.commit()
             duration_val = gen_run.duration if gen_run else '?'
             logger.info(f"Manual playground run {run_id} completed successfully in {duration_val}s")
 
-            should_gen_image = (
-                settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT
-                if generate_image is None
-                else bool(generate_image)
-            )
             if should_gen_image and post is not None:
                 from app.services.post_images import attach_image_to_post
                 attach_image_to_post(
@@ -488,15 +512,34 @@ def create_playground_run(
         release_manual_run_lock(user.id, new_run_id)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=blocked)
 
-    db.commit()
-
-    # Launch non-blocking background task
     topic_hint = payload.topic_hint if payload else None
-    gen_image_flag = (
+    gen_image_flag = bool(
         payload.generate_image
         if (payload is not None and payload.generate_image is not None)
         else settings.PLAYGROUND_GENERATE_IMAGE_DEFAULT
     )
+    p_run = db.query(PlaygroundRun).filter(PlaygroundRun.id == new_run_id).first()
+    if p_run:
+        trace_obj = dict(p_run.trace or {}) if isinstance(p_run.trace, dict) else {}
+        trace_obj["image_enabled"] = gen_image_flag
+        p_run.trace = trace_obj
+    db.add(
+        RunEvent(
+            run_id=new_run_id,
+            user_id=user.id,
+            seq=1,
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+            type="image_pending" if gen_image_flag else "image_skipped",
+            agent="image",
+            status="pending" if gen_image_flag else "skipped",
+            message="Waiting to generate image" if gen_image_flag else "Image generation off",
+            payload={"image_enabled": gen_image_flag},
+        )
+    )
+
+    db.commit()
+
+    # Launch non-blocking background task
     background_tasks.add_task(
         run_playground_pipeline_task, new_run_id, user.id, topic_hint, gen_image_flag
     )
@@ -552,6 +595,89 @@ def _check_stuck_run_silence(run: PlaygroundRun, user_id: str, db: Session) -> t
                 stalled = True
 
     return status_val, stalled
+
+
+def _get_run_image_enabled(run: PlaygroundRun) -> Optional[bool]:
+    """Return stored image toggle for a run, or None for legacy runs created before this field existed."""
+    if isinstance(run.trace, dict) and "image_enabled" in run.trace and run.trace["image_enabled"] is not None:
+        return bool(run.trace["image_enabled"])
+    return None
+
+
+def _reconcile_playground_image_timeout(
+    run: PlaygroundRun,
+    linked_post: Optional[Post],
+    user_id: str,
+    db: Session,
+) -> bool:
+    """Fail a pending/running image step if it exceeds PLAYGROUND_IMAGE_PENDING_TIMEOUT_SECONDS."""
+    if _get_run_image_enabled(run) is not True:
+        return False
+    if run.status not in ("succeeded", "completed"):
+        return False
+
+    if linked_post is not None:
+        from app.services.post_images import normalize_image_status
+        post_img_status = normalize_image_status(linked_post.image_status)
+        if post_img_status in ("ready", "fallback_layout", "failed"):
+            return False
+
+    img_events = (
+        db.query(RunEvent)
+        .filter(
+            RunEvent.run_id == run.id,
+            RunEvent.type.in_(["image_pending", "image_started", "image_completed", "image_failed"]),
+        )
+        .order_by(RunEvent.seq.asc())
+        .all()
+    )
+    if any(e.type in ("image_completed", "image_failed") for e in img_events):
+        return False
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ref_time = None
+    for evt in reversed(img_events):
+        if evt.created_at is not None:
+            ref_time = evt.created_at
+            break
+    if ref_time is None:
+        ref_time = run.finished_at or (linked_post.updated_at if linked_post is not None else None)
+    if ref_time is None:
+        return False
+    if ref_time.tzinfo is None:
+        ref_time = ref_time.replace(tzinfo=datetime.timezone.utc)
+
+    timeout_sec = float(getattr(settings, "PLAYGROUND_IMAGE_PENDING_TIMEOUT_SECONDS", 90) or 90)
+    if (now - ref_time).total_seconds() <= timeout_sec:
+        return False
+
+    if linked_post is not None:
+        linked_post.image_status = "failed"
+        linked_post.updated_at = now
+
+    max_seq = (
+        db.query(RunEvent.seq)
+        .filter(RunEvent.run_id == run.id)
+        .order_by(RunEvent.seq.desc())
+        .limit(1)
+        .scalar()
+        or 0
+    )
+    db.add(
+        RunEvent(
+            run_id=run.id,
+            user_id=user_id,
+            seq=max_seq + 1,
+            created_at=now,
+            type="image_failed",
+            agent="image",
+            status="failed",
+            message="Image failed: timed out",
+            payload={"image_status": "failed", "details": {"reason": "timed out"}},
+        )
+    )
+    db.commit()
+    return True
 
 
 @router.get("/runs/active", response_model=Optional[PlaygroundRunDetail])
@@ -633,6 +759,8 @@ def get_playground_run(
     image_status = "none"
     image_alt_text = None
     brand_warning = None
+    image_enabled = _get_run_image_enabled(run)
+    _reconcile_playground_image_timeout(run, linked_post, user.id, db)
     if linked_post is not None:
         from app.services.post_images import (
             get_post_image_urls,
@@ -677,6 +805,7 @@ def get_playground_run(
         image_url=image_url,
         thumb_url=thumb_url,
         image_status=image_status,
+        image_enabled=image_enabled,
         image_alt_text=image_alt_text,
         brand_warning=brand_warning,
     )
@@ -719,6 +848,15 @@ def get_playground_run_events(
         )
 
     status_val, _ = _check_stuck_run_silence(run, user.id, db)
+
+    if _get_run_image_enabled(run) is True and status_val in ("succeeded", "completed"):
+        gen_run = db.query(GenerationRun).filter(GenerationRun.id == run_id).first()
+        linked_post = (
+            db.query(Post).filter(Post.id == gen_run.post_id).first()
+            if (gen_run and gen_run.post_id)
+            else None
+        )
+        _reconcile_playground_image_timeout(run, linked_post, user.id, db)
 
     rows = (
         db.query(RunEvent)

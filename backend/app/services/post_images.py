@@ -320,7 +320,7 @@ def attach_image_to_post(
         if emitter is not None:
             emitter.emit(
                 "image_failed",
-                "Image skipped. Your post is ready.",
+                f"Image failed: {tech_details['reason']}",
                 agent="image",
                 status="failed",
                 payload={"image_status": IMAGE_STATUS_FAILED, "details": tech_details},
@@ -375,7 +375,7 @@ def attach_image_to_post(
         if emitter is not None:
             emitter.emit(
                 "image_failed",
-                "Image skipped. Your post is ready.",
+                f"Image failed: {tech_details['reason']}",
                 agent="image",
                 status="failed",
                 payload={"image_status": IMAGE_STATUS_FAILED, "details": tech_details},

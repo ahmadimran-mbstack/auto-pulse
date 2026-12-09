@@ -173,7 +173,8 @@ def test_attach_image_failure_does_not_fail_post(tmp_path, monkeypatch):
     assert res["image_status"] == "failed"
     assert post.image_status == "failed"
     assert emitter.events[-1]["type"] == "image_failed"
-    assert emitter.events[-1]["message"] == "Image skipped. Your post is ready."
+    assert emitter.events[-1]["message"].startswith("Image failed:")
+    assert "RuntimeError: OpenAI down" in emitter.events[-1]["payload"]["details"]["reason"]
     reset_storage_backend_for_tests(None)
 
 

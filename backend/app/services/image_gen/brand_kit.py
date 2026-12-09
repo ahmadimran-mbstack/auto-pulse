@@ -4,7 +4,7 @@ import io
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from PIL import Image
@@ -208,26 +208,132 @@ def validate_and_process_profile_photo(
     return data, mime_type, ext, thumb_bytes, source_short_side_px
 
 
-def build_brand_warning(missing: List[str]) -> Optional[Dict[str, Any]]:
-    """Build a stable brand_warning payload or None when nothing is missing."""
-    if not missing:
-        return None
+PLACEHOLDER_BRAND_NAMES = {"ai", "autopulse", "not provided", "none"}
 
+
+def resolve_brand_mark(
+    *,
+    brand_name: Optional[str] = None,
+    logo_path: Optional[str] = None,
+    logo_paths: Optional[Sequence[Optional[str]]] = None,
+    logo_configured: Optional[bool] = None,
+    allow_autopulse: bool = False,
+) -> Dict[str, Any]:
+    """Single source of truth for top-left brand mark resolution (logo vs. brand name vs. none)."""
+    raw_brand = str(brand_name or "").strip()
+    lower_brand = raw_brand.lower()
+    is_placeholder = (not raw_brand) or (
+        lower_brand in PLACEHOLDER_BRAND_NAMES
+        and not (lower_brand == "autopulse" and allow_autopulse)
+    )
+    clean_brand = "" if is_placeholder else raw_brand
+
+    candidates: List[str] = []
+    seen_candidates: set[str] = set()
+    raw_list: Sequence[Optional[str]] = logo_paths if logo_paths is not None else [logo_path]
+    for p in raw_list:
+        s = str(p or "").strip()
+        if s and s not in seen_candidates:
+            seen_candidates.add(s)
+            candidates.append(s)
+
+    configured = bool(logo_configured) if logo_configured is not None else bool(candidates)
+    logo_usable = False
+    loaded_logo: Optional[Image.Image] = None
+    used_logo_path: Optional[str] = None
+
+    for cand in candidates:
+        cand_path = Path(cand)
+        if not cand_path.exists():
+            logger.warning(f"Brand logo file missing at {cand}")
+            continue
+        try:
+            with Image.open(cand_path) as raw_logo:
+                rgba = raw_logo.convert("RGBA")
+            if rgba.width <= 0 or rgba.height <= 0:
+                logger.warning(f"Brand logo has invalid dimensions at {cand}")
+                continue
+            logo_usable = True
+            loaded_logo = rgba
+            used_logo_path = cand
+            break
+        except Exception as exc:
+            logger.warning(f"Could not decode brand logo {cand}: {exc}")
+
+    logo_load_failed = bool(configured and not logo_usable)
+
+    if logo_usable:
+        case = "logo_only"
+    elif clean_brand:
+        case = "brand_name_fallback" if logo_load_failed else "brand_name_only"
+    else:
+        case = "none"
+
+    return {
+        "logo_usable": logo_usable,
+        "logo_image": loaded_logo,
+        "logo_path": used_logo_path,
+        "logo_load_failed": logo_load_failed,
+        "brand_name": clean_brand,
+        "case": case,
+    }
+
+
+def build_brand_warning(
+    missing: List[str],
+    *,
+    logo_load_failed: bool = False,
+    has_brand_name: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Build a stable brand_warning payload or None when nothing is missing."""
     labels = {
         "logo": "logo",
         "colors": "brand colors",
         "website": "website",
         "brand_name": "brand name",
     }
-    missing_clean = [m for m in ("logo", "colors", "website", "brand_name") if m in missing]
+    missing_clean = [m for m in ("logo", "colors", "website", "brand_name") if m in (missing or [])]
+
+    if logo_load_failed:
+        lead = (
+            "Your logo could not be loaded, so your brand name was used instead."
+            if has_brand_name
+            else "Your logo could not be loaded, so no brand mark was added."
+        )
+        other_missing = [m for m in missing_clean if m in ("colors", "website")]
+        if other_missing:
+            joined = " and ".join(labels[m] for m in other_missing)
+            msg = f"{lead} Add your {joined} to get images that look like your brand."
+        else:
+            msg = lead
+        return {
+            "missing": missing_clean or ["logo"],
+            "message": msg,
+            "action_label": "Add brand details",
+            "action_path": BUSINESS_TAB_PATH,
+        }
+
     if not missing_clean:
         return None
 
+    has_neither_mark = "logo" in missing_clean and "brand_name" in missing_clean
+    if has_neither_mark and set(missing_clean) == {"logo", "brand_name"}:
+        return {
+            "missing": missing_clean,
+            "message": "Your image has no logo or brand name. Add a logo or brand name to get images that look like your brand.",
+            "action_label": "Add brand details",
+            "action_path": BUSINESS_TAB_PATH,
+        }
+
     parts: List[str] = []
-    if "colors" in missing_clean and "logo" in missing_clean:
+    if "colors" in missing_clean and has_neither_mark:
+        parts.append("Your image uses default colors and has no logo or brand name.")
+    elif "colors" in missing_clean and "logo" in missing_clean:
         parts.append("Your image uses default colors and has no logo.")
     elif "colors" in missing_clean:
         parts.append("Your image uses default colors.")
+    elif has_neither_mark:
+        parts.append("Your image has no logo or brand name.")
     elif "logo" in missing_clean:
         parts.append("Your image has no logo.")
     elif "brand_name" in missing_clean:
@@ -235,7 +341,17 @@ def build_brand_warning(missing: List[str]) -> Optional[Dict[str, Any]]:
     elif "website" in missing_clean:
         parts.append("Your image has no website.")
 
-    human_items = [labels[m] for m in missing_clean]
+    human_items: List[str] = []
+    if has_neither_mark:
+        human_items.append("logo or brand name")
+    else:
+        for m in missing_clean:
+            if m in ("logo", "brand_name"):
+                human_items.append(labels[m])
+    for m in missing_clean:
+        if m in ("colors", "website"):
+            human_items.append(labels[m])
+
     if len(human_items) == 1:
         joined = human_items[0]
     elif len(human_items) == 2:
@@ -252,9 +368,8 @@ def build_brand_warning(missing: List[str]) -> Optional[Dict[str, Any]]:
     }
 
 
-def _resolve_logo_local_path(user_id: str, thumb_key: Optional[str], orig_key: Optional[str]) -> Optional[str]:
-    """Resolve storage key to a local readable PNG path for Pillow."""
-    key = thumb_key or orig_key
+def _fetch_logo_key_to_local(user_id: str, key: Optional[str]) -> Optional[str]:
+    """Fetch a single storage key to a local cache path, or return None on failure."""
     if not key:
         return None
     cache_dir = GENERATED_IMAGES_DIR / "brand_logos_cache"
@@ -269,6 +384,27 @@ def _resolve_logo_local_path(user_id: str, thumb_key: Optional[str], orig_key: O
     except Exception as exc:
         logger.warning(f"Could not load brand logo key={key} for user={user_id}: {exc}")
         return None
+
+
+def _resolve_logo_candidate_paths(
+    user_id: str,
+    thumb_key: Optional[str],
+    orig_key: Optional[str],
+) -> List[str]:
+    """Fetch thumb and original logo keys in order so broken/missing thumb falls back to full logo."""
+    paths: List[str] = []
+    for k in (thumb_key, orig_key):
+        if k and (not paths or k != thumb_key):
+            p = _fetch_logo_key_to_local(user_id, k)
+            if p and p not in paths:
+                paths.append(p)
+    return paths
+
+
+def _resolve_logo_local_path(user_id: str, thumb_key: Optional[str], orig_key: Optional[str]) -> Optional[str]:
+    """Resolve storage key to a local readable PNG path for Pillow."""
+    paths = _resolve_logo_candidate_paths(user_id, thumb_key, orig_key)
+    return paths[0] if paths else None
 
 
 def _resolve_profile_photo_local_path(
@@ -337,7 +473,20 @@ def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
 
         orig_key = getattr(profile, "brand_logo_key", None)
         thumb_key = getattr(profile, "brand_logo_thumb_key", None)
-        logo_path = _resolve_logo_local_path(user_id, thumb_key, orig_key)
+        logo_configured = bool(thumb_key or orig_key)
+        logo_candidates = _resolve_logo_candidate_paths(user_id, thumb_key, orig_key)
+        mark = resolve_brand_mark(
+            brand_name=raw_brand,
+            logo_paths=logo_candidates,
+            logo_configured=logo_configured,
+        )
+        logo_path = mark["logo_path"]
+        brand_name = mark["brand_name"]
+        if mark["logo_image"] is not None:
+            mark["logo_image"].close()
+        logger.info(
+            f"[BRAND_MARK] user={user_id} case={mark['case']} logo_path={logo_path} logo_load_failed={mark['logo_load_failed']}"
+        )
         photo_orig_key = getattr(profile, "profile_photo_key", None)
         photo_thumb_key = getattr(profile, "profile_photo_thumb_key", None)
         photo_path = _resolve_profile_photo_local_path(user_id, photo_thumb_key, photo_orig_key)
@@ -362,20 +511,23 @@ def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
         )
 
         missing: List[str] = []
-        if not logo_path:
-            missing.append("logo")
+        if not mark["logo_usable"] and not brand_name:
+            missing.extend(["logo", "brand_name"])
         if not has_custom_colors:
             missing.append("colors")
         if not domain:
             missing.append("website")
-        if not brand_name:
-            missing.append("brand_name")
 
         return {
             "brand_name": brand_name,
             "domain": domain,
             "website_url": raw_site,
             "logo_path": logo_path,
+            "logo_paths": logo_candidates,
+            "logo_configured": logo_configured,
+            "logo_usable": mark["logo_usable"],
+            "logo_load_failed": mark["logo_load_failed"],
+            "brand_mark_case": mark["case"],
             "logo_key": orig_key,
             "logo_thumb_key": thumb_key,
             "profile_photo_key": photo_orig_key,
@@ -399,7 +551,11 @@ def get_brand_kit(user_id: str, db: Optional[Session] = None) -> Dict[str, Any]:
             "secondary": secondary,
             "has_custom_colors": has_custom_colors,
             "missing": missing,
-            "brand_warning": build_brand_warning(missing),
+            "brand_warning": build_brand_warning(
+                missing,
+                logo_load_failed=mark["logo_load_failed"],
+                has_brand_name=bool(brand_name),
+            ),
         }
     finally:
         if should_close:
