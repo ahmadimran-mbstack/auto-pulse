@@ -5,6 +5,8 @@ import {
   formatNextDraftTime,
   formatDecisionDeadline,
   getPublicationErrorInfo,
+  plainTextToComposerHtml,
+  composerHtmlToPlainText,
 } from "./posts";
 
 describe("post status chip configuration", () => {
@@ -138,5 +140,60 @@ describe("next draft time formatting", () => {
     expect(formatNextDraftTime(null)).toBeNull();
     expect(formatNextDraftTime(undefined)).toBeNull();
     expect(formatNextDraftTime("not-a-timestamp")).toBeNull();
+  });
+});
+
+describe("plainTextToComposerHtml", () => {
+  it("turns each blank line into an empty <p><br/></p> block", () => {
+    const input = "Hook line\n\nFirst paragraph.\n\nSecond paragraph.";
+    expect(plainTextToComposerHtml(input)).toBe(
+      "<p>Hook line</p><p><br/></p><p>First paragraph.</p><p><br/></p><p>Second paragraph.</p>"
+    );
+  });
+
+  it("turns two blank lines in a row into two empty <p><br/></p> blocks", () => {
+    const input = "First paragraph.\n\n\nSecond paragraph.";
+    expect(plainTextToComposerHtml(input)).toBe(
+      "<p>First paragraph.</p><p><br/></p><p><br/></p><p>Second paragraph.</p>"
+    );
+  });
+
+  it("keeps single line breaks inside a paragraph as <br/>", () => {
+    const input = "Line one\nLine two\n\nNext paragraph";
+    expect(plainTextToComposerHtml(input)).toBe(
+      "<p>Line one<br/>Line two</p><p><br/></p><p>Next paragraph</p>"
+    );
+  });
+
+  it("escapes HTML characters so < and & are not treated as markup", () => {
+    const input = "A < B & C > D\n\n<script>alert(1)</script>";
+    expect(plainTextToComposerHtml(input)).toBe(
+      "<p>A &lt; B &amp; C &gt; D</p><p><br/></p><p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"
+    );
+  });
+
+  it("trims leading and trailing blank lines only without trimming spaces inside lines", () => {
+    const input = "\n\n  Hook  line  \n\n  Second   para  \n\n";
+    expect(plainTextToComposerHtml(input)).toBe(
+      "<p>  Hook  line  </p><p><br/></p><p>  Second   para  </p>"
+    );
+  });
+
+  it("handles CRLF line endings and blank-only input", () => {
+    expect(plainTextToComposerHtml("A\r\n\r\nB")).toBe("<p>A</p><p><br/></p><p>B</p>");
+    expect(plainTextToComposerHtml("   \n\n  ")).toBe("");
+  });
+
+  it("round-trips plain text -> editor HTML -> plain text identically", () => {
+    const cases = [
+      "Hook line\n\nFirst paragraph.\n\nSecond paragraph.",
+      "Para one\n\n\nPara two",
+      "Line one\nLine two\n\nPara two",
+      "A < B & C > D\n\nNext <tag> & more",
+    ];
+    for (const text of cases) {
+      const html = plainTextToComposerHtml(text);
+      expect(composerHtmlToPlainText(html)).toBe(text);
+    }
   });
 });

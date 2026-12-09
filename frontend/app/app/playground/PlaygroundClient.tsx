@@ -58,7 +58,7 @@ import {
   usePostDetailQuery,
 } from "@/lib/queries";
 import { startLinkedInConnection, fetchPostImageFileBlob } from "@/lib/api";
-import { postTextToEditorHtml } from "@/lib/posts";
+import { postTextToEditorHtml, plainTextToComposerHtml } from "@/lib/posts";
 import type { PostDetail } from "@/types/posts";
 import { ApiClientError } from "@/lib/api";
 import type { LinkedInPostResponse } from "@/types/connections";
@@ -284,7 +284,7 @@ export function PlaygroundClient({ user }: PlaygroundClientProps) {
 
   const handleUseInComposer = async (text: string, meta?: any) => {
     setPlainText(text);
-    const htmlFormatted = `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br/>")}</p>`;
+    const htmlFormatted = plainTextToComposerHtml(text);
     setContentHtml(htmlFormatted);
     if (meta) {
       setDraftMeta(meta);

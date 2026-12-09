@@ -366,3 +366,85 @@ export function postTextToEditorHtml(caption: string, hashtags?: string[] | null
     .join("<br>");
 }
 
+/**
+ * Convert plain text (e.g. from Write with Agents) into Composer paragraph HTML.
+ * Each blank line becomes an empty <p><br/></p> block so the cursor can land in it,
+ * single line breaks inside a paragraph stay <br/>, HTML characters are escaped,
+ * and only leading/trailing blank lines are trimmed.
+ */
+export function plainTextToComposerHtml(text: string): string {
+  const normalized = (text || "").replace(/\r\n?/g, "\n");
+  const trimmed = normalized
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/(?:\n[ \t]*)+$/, "");
+  if (trimmed.trim() === "") {
+    return "";
+  }
+
+  const lines = trimmed.split("\n");
+  const blocks: string[] = [];
+  let currentParagraphLines: string[] = [];
+
+  const flushParagraph = () => {
+    if (currentParagraphLines.length > 0) {
+      const inner = currentParagraphLines
+        .map((line) => escapeHtmlBasic(line))
+        .join("<br/>");
+      blocks.push(`<p>${inner}</p>`);
+      currentParagraphLines = [];
+    }
+  };
+
+  for (const line of lines) {
+    if (line.trim() === "") {
+      flushParagraph();
+      blocks.push("<p><br/></p>");
+    } else {
+      currentParagraphLines.push(line);
+    }
+  }
+  flushParagraph();
+
+  return blocks.join("");
+}
+
+/**
+ * Convert Composer <p>...</p> HTML back into plain text, preserving exact blank-line counts
+ * and single line breaks inside paragraphs.
+ */
+export function composerHtmlToPlainText(html: string): string {
+  if (!html || !html.trim()) return "";
+
+  const normalized = html.replace(/\r\n?/g, "\n");
+  const blockMatches = Array.from(
+    normalized.matchAll(/<(?:p|div)(?:\s[^>]*)?>([\s\S]*?)<\/(?:p|div)>/gi)
+  );
+
+  const decodeEntities = (s: string) =>
+    s
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&amp;/gi, "&");
+
+  if (blockMatches.length === 0) {
+    return decodeEntities(
+      normalized
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<[^>]+>/g, "")
+    );
+  }
+
+  return blockMatches
+    .map((match) => {
+      const inner = match[1] ?? "";
+      // Empty block (<p><br/></p> or <p></p>) represents one blank line
+      if (/^(?:\s|<br\s*\/?>)*$/i.test(inner)) {
+        return "";
+      }
+      const withNewlines = inner.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "");
+      return decodeEntities(withNewlines);
+    })
+    .join("\n");
+}
+
