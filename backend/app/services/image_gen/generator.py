@@ -524,11 +524,29 @@ def _generate_brand_layout_image(
             return _failed_result(content, "blocked_named_identity", 0.0, 1)
 
     if not character_mode:
+        extracted_brand = str(brand_kit.get("brand_name") or "")
         content = extract_image_content(
             post_text=post_text,
-            brand_name=str(brand_kit.get("brand_name") or ""),
+            brand_name=extracted_brand,
             text_model=text_model,
         )
+        # When a logo is used, ensure brand_name does not appear in headline, highlight, or bullets
+        if brand_kit.get("logo_usable") and extracted_brand.strip():
+            brand_pat = re.compile(rf"\b{re.escape(extracted_brand.strip())}\b", re.IGNORECASE)
+            def _strip_brand(s: str) -> str:
+                cleaned = re.sub(r"\s{2,}", " ", brand_pat.sub("", s or "")).strip(" -:,.")
+                return cleaned
+            content["headline"] = _strip_brand(str(content.get("headline") or ""))
+            content["highlight"] = _strip_brand(str(content.get("highlight") or ""))
+            for b in content.get("bullets") or []:
+                if isinstance(b, dict) and b.get("text"):
+                    b["text"] = _strip_brand(str(b["text"]))
+            if not content["headline"]:
+                content = extract_image_content(
+                    post_text=post_text,
+                    brand_name="",
+                    text_model=text_model,
+                )
         content["post_text"] = post_text
         if (
             content.get("used_headline_only_fallback")
