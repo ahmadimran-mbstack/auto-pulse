@@ -40,6 +40,7 @@ class PostListItem(BaseModel):
     image_url: Optional[str] = None
     thumb_url: Optional[str] = None
     image_status: str = "none"
+    image_enabled: Optional[bool] = None
     image_alt_text: Optional[str] = None
 
 
@@ -90,6 +91,7 @@ class PostDetail(BaseModel):
     image_url: Optional[str] = None
     thumb_url: Optional[str] = None
     image_status: str = "none"
+    image_enabled: Optional[bool] = None
     image_alt_text: Optional[str] = None
     brand_warning: Optional[BrandWarning] = None
     image_kind: Optional[str] = None
@@ -166,6 +168,7 @@ class PlaygroundRunDetail(BaseModel):
     image_url: Optional[str] = None
     thumb_url: Optional[str] = None
     image_status: str = "none"
+    image_enabled: Optional[bool] = None
     image_alt_text: Optional[str] = None
     brand_warning: Optional[BrandWarning] = None
 

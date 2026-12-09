@@ -35,6 +35,7 @@ interface AgentActivityPanelProps {
   isCancelling?: boolean;
   onRetryImage?: () => void;
   generateImage?: boolean;
+  imageEnabled?: boolean | null;
   imageStatus?: string;
   imageUrl?: string | null;
   thumbUrl?: string | null;
@@ -171,6 +172,7 @@ export function AgentActivityPanel({
   isCancelling = false,
   onRetryImage,
   generateImage = false,
+  imageEnabled = null,
   imageStatus,
   imageUrl,
   thumbUrl,
@@ -202,14 +204,21 @@ export function AgentActivityPanel({
         isFailed,
         isDone,
         imageState: {
-          enabled: generateImage,
+          enabled: imageEnabled,
+          legacyEnabled: generateImage,
           status: imageStatus,
           imageUrl,
           thumbUrl,
         },
       }),
-    [events, isRunning, isFailed, isDone, generateImage, imageStatus, imageUrl, thumbUrl]
+    [events, isRunning, isFailed, isDone, imageEnabled, generateImage, imageStatus, imageUrl, thumbUrl]
   );
+
+  const imageRow = rows.find((r) => r.id === "image");
+  const isImageInProgress = Boolean(
+    imageRow && (imageRow.status === "pending" || imageRow.status === "running")
+  );
+  const isAllDone = isDone && !isImageInProgress;
 
   const hasRunningRow = rows.some((r) => r.status === "running");
 
@@ -236,11 +245,13 @@ export function AgentActivityPanel({
     ? "running"
     : isFailed
       ? "run_failed"
-      : isDone
-        ? needsReview
-          ? "review_suggested"
-          : "ready_to_post"
-        : "running";
+      : isImageInProgress
+        ? "generating_image"
+        : isAllDone
+          ? needsReview
+            ? "review_suggested"
+            : "ready_to_post"
+          : "running";
 
   const formattedTotal = formatDurationSeconds(elapsedSeconds);
 
@@ -302,7 +313,7 @@ export function AgentActivityPanel({
           )}
         </div>
 
-        {isDone && (
+        {isAllDone && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
             <p className="text-xs font-medium text-foreground tabular-nums">
               Draft ready. {revisionCount}{" "}

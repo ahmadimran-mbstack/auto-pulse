@@ -49,6 +49,7 @@ import {
 } from "@/lib/queries";
 import { UpgradeDialog } from "@/components/app/UpgradeDialog";
 import { AgentActivityPanel } from "./AgentActivityPanel";
+import { shouldContinuePlaygroundPolling } from "./activity-steps";
 
 export interface AgentDraftMetadata {
   topic_title?: string;
@@ -134,6 +135,8 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   const [firstComment, setFirstComment] = React.useState<string>("");
   const [postImageUrl, setPostImageUrl] = React.useState<string | null>(null);
   const [imageStatus, setImageStatus] = React.useState<string>("none");
+  const [runImageEnabled, setRunImageEnabled] = React.useState<boolean | null>(null);
+  const [imagePollTimedOut, setImagePollTimedOut] = React.useState<boolean>(false);
   const [imageAltText, setImageAltText] = React.useState<string | null>(null);
   const [linkedPostId, setLinkedPostId] = React.useState<string | null>(null);
   const [brandWarning, setBrandWarning] = React.useState<{
@@ -183,17 +186,36 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   const policyMin = contextQuery.data?.compiled?.policy?.length_min ?? 800;
   const policyMax = contextQuery.data?.compiled?.policy?.length_max ?? 1200;
 
-  const hasImageStartedEvt = events.some((e) => e.type === "image_started");
-  const hasImageDoneEvt = events.some(
-    (e) => e.type === "image_completed" || e.type === "image_failed"
-  );
-  const isImageGenerating = Boolean(
-    runId &&
-      (imageStatus === "generating" || (hasImageStartedEvt && !hasImageDoneEvt))
+  const isRunFailedStatus = Boolean(
+    runStatus &&
+      (runStatus === "failed" ||
+        runStatus === "failed_quality" ||
+        runStatus === "failed_error" ||
+        runStatus === "timed_out" ||
+        runStatus === "interrupted" ||
+        runStatus === "cancelled")
   );
   const isTerminal = Boolean(runStatus && TERMINAL_STATUSES.has(runStatus));
   const isRunning = Boolean(runId && !isTerminal);
-  const shouldPoll = Boolean(runId && (!isTerminal || isImageGenerating) && !isTabHidden);
+  const { shouldPoll, isImageGenerating } = shouldContinuePlaygroundPolling({
+    runId,
+    isTerminal,
+    isRunFailed: isRunFailedStatus,
+    isTabHidden,
+    imageEnabled: runImageEnabled,
+    imageStatus,
+    events,
+    imagePollTimedOut,
+  });
+
+  // Hard cap on image polling after text finishes so the UI never polls forever
+  React.useEffect(() => {
+    if (!isTerminal || !isImageGenerating || imagePollTimedOut) return;
+    const timer = setTimeout(() => {
+      setImagePollTimedOut(true);
+    }, 120_000);
+    return () => clearTimeout(timer);
+  }, [isTerminal, isImageGenerating, imagePollTimedOut]);
 
   React.useEffect(() => {
     if (isTerminal) {
@@ -258,12 +280,12 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
   }, [runId, syncRunIdToUrl]);
 
   React.useEffect(() => {
-    if (!isRunning) return;
+    if (!isRunning && !(isImageGenerating && !imagePollTimedOut)) return;
     const timer = setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [isRunning]);
+  }, [isRunning, isImageGenerating, imagePollTimedOut]);
 
   React.useEffect(() => {
     if (!isRunning) return;
@@ -366,6 +388,9 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
     if (runData?.post_id) {
       setLinkedPostId(runData.post_id);
     }
+    if (runData && "image_enabled" in runData) {
+      setRunImageEnabled(runData.image_enabled ?? null);
+    }
     if (runData?.image_status && runData.image_status !== "none") {
       setImageStatus(runData.image_status);
     }
@@ -464,6 +489,8 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
       setElapsedSeconds(0);
       setPostImageUrl(null);
       setImageStatus("none");
+      setRunImageEnabled(generateImage);
+      setImagePollTimedOut(false);
       setImageAltText(null);
       setLinkedPostId(null);
       setBrandWarning(null);
@@ -721,6 +748,7 @@ export function AgentPlayground({ userId, onUseInComposer }: AgentPlaygroundProp
                 onCancel={handleCancelRun}
                 isCancelling={cancelMutation.isPending}
                 generateImage={generateImage}
+                imageEnabled={runImageEnabled}
                 imageStatus={imageStatus}
                 imageUrl={postImageUrl}
                 onRetryImage={() => handleStartRun()}

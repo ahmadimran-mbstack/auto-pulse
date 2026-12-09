@@ -49,6 +49,7 @@ export interface PostListItem {
   image_url?: string | null;
   thumb_url?: string | null;
   image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_enabled?: boolean | null;
   image_alt_text?: string | null;
 }
 
@@ -100,6 +101,7 @@ export interface PostDetail {
   image_url?: string | null;
   thumb_url?: string | null;
   image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_enabled?: boolean | null;
   image_alt_text?: string | null;
   brand_warning?: BrandWarning | null;
   image_kind?: string | null;
@@ -226,6 +228,7 @@ export interface RunResponse {
   image_url?: string | null;
   thumb_url?: string | null;
   image_status?: "none" | "generating" | "ready" | "fallback_layout" | "failed";
+  image_enabled?: boolean | null;
   image_alt_text?: string | null;
   brand_warning?: BrandWarning | { missing: string[]; message: string; action_label: string; action_path: string } | null;
   result?: {

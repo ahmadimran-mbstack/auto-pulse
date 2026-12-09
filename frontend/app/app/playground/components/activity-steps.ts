@@ -67,7 +67,13 @@ function resolveStepMeta(evt: RunEventItem): {
     return null;
   }
 
-  if (type === "image_started" || type === "image_completed" || type === "image_failed") {
+  if (
+    type === "image_pending" ||
+    type === "image_started" ||
+    type === "image_completed" ||
+    type === "image_failed" ||
+    type === "image_skipped"
+  ) {
     return { key: "image", title: "Generating image", orderHint: 500 };
   }
 
@@ -142,6 +148,12 @@ function extractOneLineDetail(evt: RunEventItem, key: string): string | undefine
   if (type === "check_result" && typeof payload.ai_score === "number") {
     return `Score ${payload.ai_score}/100`;
   }
+  if (type === "image_pending") {
+    return "Waiting to generate image";
+  }
+  if (type === "image_skipped") {
+    return "Skipped";
+  }
   if (type === "image_started") {
     return "Generating image...";
   }
@@ -151,7 +163,12 @@ function extractOneLineDetail(evt: RunEventItem, key: string): string | undefine
       : "Image ready";
   }
   if (type === "image_failed") {
-    return "Image skipped. Your post is ready.";
+    const details = payload.details as Record<string, unknown> | undefined;
+    const reason =
+      typeof details?.reason === "string" && details.reason.trim()
+        ? details.reason.trim()
+        : undefined;
+    return reason ? `Failed: ${reason}` : "Image generation failed";
   }
   return undefined;
 }
@@ -163,7 +180,8 @@ export function buildActivityRows(
     isFailed: boolean;
     isDone: boolean;
     imageState?: {
-      enabled?: boolean;
+      enabled?: boolean | null;
+      legacyEnabled?: boolean;
       status?: string;
       imageUrl?: string | null;
       thumbUrl?: string | null;
@@ -200,7 +218,17 @@ export function buildActivityRows(
     const endMs = evtTimeMs ?? existing?.finishedAtMs ?? startMs;
 
     let nextStatus: StepStatus = existing?.status ?? "running";
-    if (type === "run_failed" || type === "image_failed" || evt.status === "failed") {
+    if (type === "image_skipped" || evt.status === "skipped") {
+      nextStatus = "skipped";
+    } else if (type === "image_pending" || evt.status === "pending") {
+      if (
+        existing?.status !== "running" &&
+        existing?.status !== "done" &&
+        existing?.status !== "failed"
+      ) {
+        nextStatus = "pending";
+      }
+    } else if (type === "run_failed" || type === "image_failed" || evt.status === "failed") {
       nextStatus = "failed";
     } else if (
       type === "agent_completed" ||
@@ -273,9 +301,9 @@ export function buildActivityRows(
     });
   }
 
-  // Derive image row from frontend state if backend image_* events are not present
+  // Derive image row from frontend/run state if backend image_* events are not present
   if (!map.has("image") && options.imageState) {
-    const { enabled, status: imgStatus, imageUrl, thumbUrl } = options.imageState;
+    const { enabled, legacyEnabled, status: imgStatus, imageUrl, thumbUrl } = options.imageState;
     if (imageUrl || imgStatus === "ready" || imgStatus === "fallback_layout") {
       map.set("image", {
         id: "image",
@@ -307,7 +335,7 @@ export function buildActivityRows(
       map.set("image", {
         id: "image",
         title: "Generating image",
-        detail: "Image skipped. Your post is ready.",
+        detail: "Image generation failed",
         status: "failed",
         startedAtMs: null,
         finishedAtMs: null,
@@ -315,7 +343,33 @@ export function buildActivityRows(
         orderHint: 500,
         lastSeq: 999998,
       });
-    } else if (enabled && events.length > 0) {
+    } else if (enabled === true && events.length > 0) {
+      // Never infer "skipped" when image_enabled is true; wait in pending until image events arrive
+      map.set("image", {
+        id: "image",
+        title: "Generating image",
+        detail: "Waiting to generate image",
+        status: "pending",
+        startedAtMs: null,
+        finishedAtMs: null,
+        durationMs: null,
+        orderHint: 500,
+        lastSeq: 999998,
+      });
+    } else if (enabled === false && events.length > 0) {
+      map.set("image", {
+        id: "image",
+        title: "Generating image",
+        detail: "Skipped",
+        status: "skipped",
+        startedAtMs: null,
+        finishedAtMs: null,
+        durationMs: null,
+        orderHint: 500,
+        lastSeq: 999998,
+      });
+    } else if (enabled == null && legacyEnabled && events.length > 0) {
+      // Legacy runs (image_enabled === null): preserve existing display behavior so old runs do not change
       map.set("image", {
         id: "image",
         title: "Generating image",
@@ -330,19 +384,28 @@ export function buildActivityRows(
     }
   }
 
-  // Insert "Final checks" right before "Ready to post" when run completed
-  const readyRow = map.get("ready");
-  if (readyRow && !map.has("final-checks")) {
-    map.set("final-checks", {
-      id: "final-checks",
-      title: "Final checks",
-      status: "done",
-      startedAtMs: readyRow.startedAtMs,
-      finishedAtMs: readyRow.finishedAtMs,
-      durationMs: readyRow.durationMs,
-      orderHint: 650,
-      lastSeq: readyRow.lastSeq,
-    });
+  // Keep "Ready to post" and "Final checks" hidden while the image step is still pending or running
+  const imageRow = map.get("image");
+  const isImageInProgress = Boolean(
+    imageRow && (imageRow.status === "pending" || imageRow.status === "running")
+  );
+  if (isImageInProgress) {
+    map.delete("ready");
+  } else {
+    // Insert "Final checks" right before "Ready to post" when run completed
+    const readyRow = map.get("ready");
+    if (readyRow && !map.has("final-checks")) {
+      map.set("final-checks", {
+        id: "final-checks",
+        title: "Final checks",
+        status: "done",
+        startedAtMs: readyRow.startedAtMs,
+        finishedAtMs: readyRow.finishedAtMs,
+        durationMs: readyRow.durationMs,
+        orderHint: 650,
+        lastSeq: readyRow.lastSeq,
+      });
+    }
   }
 
   const sorted = Array.from(map.values()).sort((a, b) => a.orderHint - b.orderHint);
@@ -352,4 +415,44 @@ export function buildActivityRows(
     rows: sorted,
     revisionCount,
   };
+}
+
+export function shouldContinuePlaygroundPolling(params: {
+  runId: string | null;
+  isTerminal: boolean;
+  isRunFailed: boolean;
+  isTabHidden: boolean;
+  imageEnabled: boolean | null;
+  imageStatus: string;
+  events: RunEventItem[];
+  imagePollTimedOut: boolean;
+}): { shouldPoll: boolean; isImageGenerating: boolean } {
+  const hasImagePendingOrStartedEvt = params.events.some(
+    (e) => e.type === "image_pending" || e.type === "image_started"
+  );
+  const hasImageDoneEvt = params.events.some(
+    (e) =>
+      e.type === "image_completed" ||
+      e.type === "image_failed" ||
+      e.type === "image_skipped"
+  );
+  const isImageTerminal =
+    hasImageDoneEvt ||
+    params.imageStatus === "ready" ||
+    params.imageStatus === "fallback_layout" ||
+    params.imageStatus === "failed";
+  const isImageGenerating = Boolean(
+    params.runId &&
+      !params.isRunFailed &&
+      !isImageTerminal &&
+      (params.imageStatus === "generating" ||
+        hasImagePendingOrStartedEvt ||
+        params.imageEnabled === true)
+  );
+  const shouldPoll = Boolean(
+    params.runId &&
+      (!params.isTerminal || (isImageGenerating && !params.imagePollTimedOut)) &&
+      !params.isTabHidden
+  );
+  return { shouldPoll, isImageGenerating };
 }

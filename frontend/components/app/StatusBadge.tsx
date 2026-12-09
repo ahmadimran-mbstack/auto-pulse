@@ -192,6 +192,11 @@ export const statusMap: Record<string, StatusConfig> = {
     label: "Running",
     icon: <LoaderCircle className={cn(ICON_CLS, "animate-spin motion-reduce:animate-none")} aria-hidden="true" />,
   },
+  generating_image: {
+    variant: "processing",
+    label: "Generating image",
+    icon: <LoaderCircle className={cn(ICON_CLS, "animate-spin motion-reduce:animate-none")} aria-hidden="true" />,
+  },
 };
 
 export interface StatusBannerStyle {
