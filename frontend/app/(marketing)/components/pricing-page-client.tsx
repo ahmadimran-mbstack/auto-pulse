@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Check, ChevronDown, Info, Minus } from "lucide-react";
 
+import { PlanFeatureList } from "@/components/PlanFeatureList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +13,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { buildPlanFeatureRows } from "@/lib/plan-features";
 import { DOWNGRADE_TOOLTIP, isPlanDowngrade } from "@/lib/plan-rank";
 import { cn } from "@/lib/utils";
 import type { PublicPlan, PublicPlansResponse } from "@/types/plans";
@@ -30,65 +32,6 @@ interface CompareSection {
   id: string;
   title: string;
   rows: CompareRow[];
-}
-
-function analyticsBulletText(level: PublicPlan["features"]["analytics_level"]): string | null {
-  if (level === "full") return "Full analytics (funnel, hooks, topics, turnaround)";
-  if (level === "basic") return "Basic analytics (summary and posts over time)";
-  return null;
-}
-
-function buildKeyFeatures(plan: PublicPlan, previousPaidPlan: PublicPlan | null): string[] {
-  const isFree = Boolean(plan.is_system || plan.monthly_price_usd === 0);
-  const schedLabel =
-    plan.limits.scheduled_posts === null
-      ? "Unlimited AI posts"
-      : `${plan.limits.scheduled_posts} AI posts${isFree ? " total" : " per month"}`;
-  const daysLabel =
-    plan.limits.max_post_days_per_week === null
-      ? "Post every day of the week"
-      : `Up to ${plan.limits.max_post_days_per_week} posting days per week`;
-  const pgLabel =
-    plan.limits.playground_runs === null
-      ? "Unlimited Playground runs"
-      : `${plan.limits.playground_runs} Playground runs${isFree ? " total" : " per month"}${
-          plan.limits.playground_runs_per_day !== null
-            ? ` (${plan.limits.playground_runs_per_day}/day)`
-            : ""
-        }`;
-  const profilesLabel =
-    plan.limits.linkedin_profiles === null
-      ? "Unlimited LinkedIn profiles"
-      : `${plan.limits.linkedin_profiles} LinkedIn ${plan.limits.linkedin_profiles === 1 ? "profile" : "profiles"}`;
-
-  const items: string[] = [];
-  if (previousPaidPlan) {
-    items.push(`Everything in ${previousPaidPlan.name}, plus:`);
-  }
-  items.push(schedLabel, pgLabel, daysLabel, profilesLabel);
-
-  if (plan.features.approval_slack && plan.features.approval_email) {
-    items.push("Approval in Slack and email");
-  } else if (plan.features.approval_email) {
-    items.push("Approval by email before every post");
-  }
-
-  if (plan.features.docs_token_limit === null) {
-    items.push("Unlimited business document tokens");
-  } else if (plan.features.docs_token_limit > 0) {
-    items.push(`Up to ${plan.features.docs_token_limit.toLocaleString()} business document tokens`);
-  }
-
-  const analyticsTxt = analyticsBulletText(plan.features.analytics_level);
-  if (analyticsTxt) items.push(analyticsTxt);
-
-  items.push(`Support: ${plan.features.support}`);
-
-  if (plan.extra_features && plan.extra_features.length > 0) {
-    items.push(...plan.extra_features);
-  }
-  items.push("Facebook and Instagram: coming soon");
-  return items;
 }
 
 function formatAnalyticsLabel(level: PublicPlan["features"]["analytics_level"]) {
@@ -386,17 +329,9 @@ export function PricingPageClient({ data }: { data: PublicPlansResponse }) {
           <div className="max-w-7xl mx-auto px-5 lg:px-8">
             <ScrollReveal>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
-                {plans.map((plan, idx) => {
+                {plans.map((plan) => {
                   const isPopular = Boolean(plan.is_popular);
                   const isFree = Boolean(plan.is_system || plan.monthly_price_usd === 0);
-                  const prevPlan = idx > 0 ? plans[idx - 1] : null;
-                  const previousPaidPlan =
-                    !isFree &&
-                    prevPlan &&
-                    !prevPlan.is_system &&
-                    (prevPlan.monthly_price_usd ?? 0) > 0
-                      ? prevPlan
-                      : null;
                   const isAnnual = interval === "annual" && plan.annual_price_usd !== null;
                   const monthlyUsd = isAnnual
                     ? plan.annual_monthly_equivalent_usd
@@ -404,7 +339,7 @@ export function PricingPageClient({ data }: { data: PublicPlansResponse }) {
                   const monthlyPkr = isAnnual
                     ? plan.annual_monthly_equivalent_pkr_approx
                     : plan.monthly_price_pkr_approx;
-                  const keyFeatures = buildKeyFeatures(plan, previousPaidPlan);
+                  const rows = buildPlanFeatureRows(plan);
 
                   return (
                     <div
@@ -465,17 +400,7 @@ export function PricingPageClient({ data }: { data: PublicPlansResponse }) {
                             <p className="text-xs font-medium text-[var(--lp-text-heading)]">
                               Key features
                             </p>
-                            <ul className="space-y-2.5 text-xs text-[var(--lp-text-muted)]">
-                              {keyFeatures.map((feat, fIdx) => (
-                                <li key={fIdx} className="flex items-start gap-2">
-                                  <Check
-                                    className="w-3.5 h-3.5 mt-0.5 text-[var(--lp-ice)] shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[var(--lp-text-heading)]">{feat}</span>
-                                </li>
-                              ))}
-                            </ul>
+                            <PlanFeatureList rows={rows} tone="marketing" />
                           </div>
                         </div>
 
