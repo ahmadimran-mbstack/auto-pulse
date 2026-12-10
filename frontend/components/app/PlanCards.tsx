@@ -2,21 +2,22 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Check, Lock, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 
 import { getPlanAccentColor, PlanBadge } from "@/components/admin/shared";
+import { PlanFeatureList } from "@/components/PlanFeatureList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardFooter,
   CardHeader,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { buildPlanFeatureRows } from "@/lib/plan-features";
 import { usePublicPlans } from "@/lib/queries";
 import { DOWNGRADE_TOOLTIP, isPlanDowngrade } from "@/lib/plan-rank";
 import { cn } from "@/lib/utils";
@@ -63,14 +64,8 @@ export function PlanCards({
         <Tabs value={interval} onValueChange={(v) => setInterval(v as "monthly" | "annual")}>
           <TabsList>
             <TabsTrigger value="monthly">Monthly</TabsTrigger>
-            <TabsTrigger value="annual" className="gap-1.5">
-              <span>Annual</span>
-              <Badge
-                variant="secondary"
-                className="text-[10px] px-1.5 h-5 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-0"
-              >
-                Save {annualPct}%
-              </Badge>
+            <TabsTrigger value="annual">
+              Annual ({annualPct}% off)
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -105,7 +100,7 @@ export function PlanCards({
           const displayPkr = isAnnual
             ? plan.annual_monthly_equivalent_pkr_approx
             : plan.monthly_price_pkr_approx;
-          const docsLimit = plan.features.docs_token_limit ?? 0;
+          const rows = buildPlanFeatureRows(plan);
           const ctaLabel =
             currentPlanId && currentPlanId !== "trial" && currentPlanId !== "internal"
               ? `Switch to ${plan.name}`
@@ -153,93 +148,19 @@ export function PlanCards({
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                      approx. Rs {displayPkr?.toLocaleString() ?? 0}
+                      about Rs {displayPkr?.toLocaleString() ?? 0}
                     </p>
                     {isAnnual && plan.annual_price_usd !== null && (
                       <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">
-                        ${plan.annual_price_usd.toFixed(2)} billed yearly (approx. Rs{" "}
+                        ${plan.annual_price_usd.toFixed(2)} billed yearly (about Rs{" "}
                         {plan.annual_price_pkr_approx?.toLocaleString()})
                       </p>
                     )}
                   </div>
                 </CardHeader>
 
-                <CardContent className="space-y-2.5 text-xs pt-1">
-                  <div className="flex items-start gap-2">
-                    <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    <span>
-                      {plan.limits.scheduled_posts === null
-                        ? "Unlimited scheduled posts"
-                        : `${plan.limits.scheduled_posts} scheduled posts${isFree ? " total" : "/month"}`}
-                    </span>
-                  </div>
-
-                  <div className="flex items-start gap-2">
-                    <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    <span>
-                      {plan.limits.playground_runs === null
-                        ? "Unlimited Playground runs"
-                        : `${plan.limits.playground_runs} Playground runs${isFree ? " total" : "/month"}${
-                            plan.limits.playground_runs_per_day !== null
-                              ? ` (${plan.limits.playground_runs_per_day}/day)`
-                              : ""
-                          }`}
-                    </span>
-                  </div>
-
-                  <div className="flex items-start gap-2">
-                    {plan.features.approval_slack ? (
-                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Lock className="size-3.5 text-muted-foreground shrink-0 mt-0.5" />
-                    )}
-                    <span className={plan.features.approval_slack ? "" : "text-muted-foreground"}>
-                      Slack + email approval
-                    </span>
-                  </div>
-
-                  <div className="flex items-start gap-2">
-                    {plan.features.docs_token_limit === null || docsLimit > 0 ? (
-                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Lock className="size-3.5 text-muted-foreground shrink-0 mt-0.5" />
-                    )}
-                    <span
-                      className={
-                        plan.features.docs_token_limit === null || docsLimit > 0
-                          ? ""
-                          : "text-muted-foreground"
-                      }
-                    >
-                      {plan.features.docs_token_limit === null
-                        ? "Unlimited doc tokens"
-                        : docsLimit > 0
-                          ? `${docsLimit.toLocaleString()} doc tokens`
-                          : "Business documents"}
-                    </span>
-                  </div>
-
-                  <div className="flex items-start gap-2">
-                    {plan.features.analytics_level !== "none" ? (
-                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Lock className="size-3.5 text-muted-foreground shrink-0 mt-0.5" />
-                    )}
-                    <span className={plan.features.analytics_level !== "none" ? "" : "text-muted-foreground"}>
-                      Analytics: {plan.features.analytics_level}
-                    </span>
-                  </div>
-
-                  {(plan.extra_features ?? []).map((feat) => (
-                    <div key={feat} className="flex items-start gap-2">
-                      <Check className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      <span>{feat}</span>
-                    </div>
-                  ))}
-
-                  <CardDescription className="pt-1 text-[11px]">
-                    Support: {plan.features.support}
-                  </CardDescription>
+                <CardContent className="pt-1">
+                  <PlanFeatureList rows={rows} tone="app" />
                 </CardContent>
               </div>
 

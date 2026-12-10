@@ -2,8 +2,8 @@
 
 import React from "react";
 import Link from "next/link";
-import { Check, Minus } from "lucide-react";
 
+import { PlanFeatureList } from "@/components/PlanFeatureList";
 import { Badge } from "@/components/ui/badge";
 import {
   Tooltip,
@@ -11,6 +11,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { buildPlanFeatureRows } from "@/lib/plan-features";
 import { DOWNGRADE_TOOLTIP, isPlanDowngrade } from "@/lib/plan-rank";
 import type { PublicPlansResponse } from "@/types/plans";
 import { useSessionStatus } from "./use-session-status";
@@ -87,53 +88,7 @@ export function LandingPricingCards({ data }: { data: PublicPlansResponse }) {
             ? plan.annual_monthly_equivalent_pkr_approx
             : plan.monthly_price_pkr_approx;
 
-          const docsLimit = plan.features.docs_token_limit ?? 0;
-          const schedTxt =
-            plan.limits.scheduled_posts === null
-              ? "Unlimited"
-              : `${plan.limits.scheduled_posts}${isFreeTrial ? " total" : "/month"}`;
-          const pgTxt =
-            plan.limits.playground_runs === null
-              ? "Unlimited"
-              : `${plan.limits.playground_runs}${isFreeTrial ? " total" : "/month"}${
-                  plan.limits.playground_runs_per_day !== null
-                    ? ` (${plan.limits.playground_runs_per_day}/day)`
-                    : ""
-                }`;
-
-          const rows: { label: string; included: boolean }[] = [
-            { label: `Scheduled posts: ${schedTxt}`, included: true },
-            { label: `Playground runs: ${pgTxt}`, included: true },
-            {
-              label: plan.features.approval_slack ? "Slack approval: included" : "Slack approval: no",
-              included: plan.features.approval_slack,
-            },
-            {
-              label:
-                plan.features.docs_token_limit === null
-                  ? "Business documents: unlimited tokens"
-                  : docsLimit > 0
-                    ? `Business documents: ${docsLimit.toLocaleString()} tokens`
-                    : "Business documents: no",
-              included: plan.features.docs_token_limit === null || docsLimit > 0,
-            },
-            {
-              label: `Analytics: ${plan.features.analytics_level}`,
-              included: plan.features.analytics_level !== "none",
-            },
-            {
-              label: `Support: ${plan.features.support}`,
-              included: true,
-            },
-            ...(plan.extra_features ?? []).map((feat) => ({
-              label: feat,
-              included: true,
-            })),
-            {
-              label: "Facebook and Instagram: coming soon",
-              included: false,
-            },
-          ];
+          const rows = buildPlanFeatureRows(plan);
 
           return (
             <div
@@ -174,26 +129,7 @@ export function LandingPricingCards({ data }: { data: PublicPlansResponse }) {
                   )}
                 </div>
 
-                <ul className="space-y-2.5 text-xs">
-                  {rows.map((row) => (
-                    <li key={row.label} className="flex items-start gap-2">
-                      {row.included ? (
-                        <Check className="w-3.5 h-3.5 mt-0.5 text-[var(--lp-ice)] shrink-0" />
-                      ) : (
-                        <Minus className="w-3.5 h-3.5 mt-0.5 text-[var(--lp-text-muted)] shrink-0" />
-                      )}
-                      <span
-                        className={
-                          row.included
-                            ? "text-[var(--lp-text-heading)]"
-                            : "text-[var(--lp-text-muted)]"
-                        }
-                      >
-                        {row.label}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <PlanFeatureList rows={rows} tone="marketing" />
               </div>
 
               <div className="pt-6 mt-6 border-t border-[var(--lp-border-hairline)]">
